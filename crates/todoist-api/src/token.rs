@@ -12,7 +12,8 @@ impl ApiToken {
         Self(token.into())
     }
 
-    pub(crate) fn expose(&self) -> &str {
+    /// The raw token, for the HTTP header and the keyring only: never format or log it.
+    pub fn expose(&self) -> &str {
         &self.0
     }
 }
