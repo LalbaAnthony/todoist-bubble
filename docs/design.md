@@ -109,7 +109,7 @@ Each level combines a tight and a diffuse shadow, tinted with the text color in 
 | `shadow_bubble`  | `0 1 2 rgba(31,29,27,.20)` + `0 6 16 rgba(31,29,27,.25)`  | `0 1 2 rgba(0,0,0,.45)` + `0 6 16 rgba(0,0,0,.45)`  | Bubble                     |
 | `shadow_menu`    | `0 1 2 rgba(31,29,27,.10)` + `0 8 20 rgba(31,29,27,.18)`  | `0 1 2 rgba(0,0,0,.40)` + `0 8 20 rgba(0,0,0,.50)`  | Dropdowns drawn by the app |
 
-Implementation notes: egui's `Frame` takes a single `Shadow`, so the second layer is painted separately. A shadow outside a borderless window needs a transparent margin around it; on Windows that margin still catches clicks unless hit-testing ignores it. Both are validated in the first implementation spike, with transparency (`docs/specs.md`, section 11).
+Implementation notes: egui's `Frame` takes a single `Shadow`, so the second layer is painted separately. A shadow outside a borderless window needs a transparent margin around it: 24 px around the bubble disc and 40 px around the panel hold `shadow_bubble` and `shadow_window`. On Windows, clicks in that margin reach the window below because mouse passthrough is toggled from the pointer position, and the window frame is removed so that nothing outlines the margin (`docs/specs.md`, section 11). Checked on Windows in the window spike; X11 is still to check.
 
 ## Motion
 
