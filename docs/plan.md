@@ -4,7 +4,7 @@ Version 0.1 of the plan, written on 2026-12-15 with the project owner. It splits
 
 ## Progress
 
-- [ ] Lot 0: scaffold
+- [x] Lot 0: scaffold
 - [ ] Lot 1: window spike
 - [ ] Lot 2: Todoist API client
 - [ ] Lot 3: core, store and read sync
@@ -52,13 +52,13 @@ Version 0.1 of the plan, written on 2026-12-15 with the project owner. It splits
 
 Goal: an empty but complete project that builds in Docker and in CI.
 
-- [ ] Cargo workspace: shared version and dependencies, crates `todoist-api` and `bubble-core` (libraries) and `todoist-bubble` (binary opening a minimal eframe window).
-- [ ] `rust-toolchain.toml` pinning the Rust version, the `x86_64-pc-windows-gnu` target, clippy and rustfmt.
-- [ ] `.gitattributes` forcing LF line endings, `.gitignore` (`target`, `dist`, `.env`, `docker-compose.override.yml`).
-- [ ] `Dockerfile.dev`, `docker-compose.yml` (`app-dev`, `develop.watch`), `docker/dev-watch.sh`, `.dockerignore` (specs, section 7).
-- [ ] `ci.flow.yml` and its reusable workflow: format, clippy for both targets, tests, builds of both targets kept as artifacts.
-- [ ] `LICENSE-MIT`, `LICENSE-APACHE`, README with the quick start in its first 20 lines and the "not affiliated with Doist" note.
-- [ ] `AGENTS.md`: commands section.
+- [x] Cargo workspace: shared version and dependencies, crates `todoist-api` and `bubble-core` (libraries) and `todoist-bubble` (binary opening a minimal eframe window).
+- [x] `rust-toolchain.toml` pinning the Rust version, the `x86_64-pc-windows-gnu` target, clippy and rustfmt.
+- [x] `.gitattributes` forcing LF line endings, `.gitignore` (`target`, `dist`, `.env`, `docker-compose.override.yml`).
+- [x] `Dockerfile.dev`, `docker-compose.yml` (`app-dev`, `develop.watch`), `docker/dev-watch.sh`, `.dockerignore` (specs, section 7).
+- [x] `ci.flow.yml` and its reusable workflow: format, clippy for both targets, tests, builds of both targets kept as artifacts.
+- [x] `LICENSE-MIT`, `LICENSE-APACHE`, README with the quick start in its first 20 lines and the "not affiliated with Doist" note.
+- [x] `AGENTS.md`: commands section.
 
 Done when: `docker compose --profile dev up --build --watch` writes `dist/dev/todoist-bubble.exe`, which opens a window on Windows; a source change rebuilds it; CI is green on the branch.
 
