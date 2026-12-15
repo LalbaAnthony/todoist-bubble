@@ -46,6 +46,7 @@ Rust is not installed on the host: every command runs in Docker. A one-off comma
 - The Sync API `user` object carries the API token in its `token` field: never store or log its raw JSON.
 - "Today" is computed in the Todoist account's timezone (`user.tz_info.timezone`), not the OS timezone.
 - From Git Bash on Windows, prefix Docker commands that name container paths with `MSYS_NO_PATHCONV=1`: otherwise `/app/...` is rewritten into a Windows path.
+- The application runs one instance per user: a new launch only brings the running one forward and exits, so close it before trying a new build. A plain launch reads and writes the real settings, cache, logs and keyring entry of the user; `todoist-bubble --spike` runs the lot 1 window spike alone, without any of them.
 - `develop.watch` is one-way: files written in the container (`Cargo.lock`, `cargo fmt` output) never reach the host. Use the one-off commands above, which mount the repository.
 
 ## References
