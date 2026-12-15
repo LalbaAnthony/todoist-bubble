@@ -10,4 +10,5 @@ repository = "https://github.com/LalbaAnthony/todoist-bubble"
 publish = false
 
 [workspace.dependencies]
-eframe = "0.38.0"
+# X11 only on Linux (docs/specs.md, section 3): no wayland feature. The renderer is picked by the app's features.
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "x11"] }
