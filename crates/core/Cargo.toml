@@ -1,0 +1,8 @@
+[package]
+name = "bubble-core"
+description = "Local store, sync engine and operation queue of Bubble for Todoist"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
