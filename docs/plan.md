@@ -1,0 +1,232 @@
+# Bubble for Todoist: delivery plan
+
+Version 0.1 of the plan, written on 2026-12-15 with the project owner. It splits v1 of `docs/specs.md` into lots, ordered risk first: the overlay windows are validated before anything is built on them, and a first usable, read-only version comes at lot 5, before writing and offline support.
+
+## Progress
+
+- [ ] Lot 0: scaffold
+- [ ] Lot 1: window spike
+- [ ] Lot 2: Todoist API client
+- [ ] Lot 3: core, store and read sync
+- [ ] Lot 4a: app runtime
+- [ ] Lot 4b: app look
+- [ ] Lot 5: read-only panel
+- [ ] Lot 6: core, offline queue
+- [ ] Lot 7a: quick-add and completion
+- [ ] Lot 7b: inline editor and failed changes
+- [ ] Lot 8: hotkey, tray and menus
+- [ ] Lot 9: settings and OS integration
+- [ ] Lot 10: release pipeline
+- [ ] Lot 11: finish and v0.1.0
+
+## Workflow
+
+- Each lot has its own branch, created from an up-to-date `main` when the lot starts.
+- Commits are atomic and follow Conventional Commits. They are made when the owner asks, and the lot branch is pushed after each commit.
+- There is no pull request: the owner merges the finished lot into `main` locally and pushes `main`.
+- A lot is done when the Docker dev loop and CI are green (format, clippy for both targets, tests), the docs it makes stale are updated, and, for lots marked "Linux check", the owner has run it on their Linux machine.
+- From lot 0, CI keeps the Windows and Linux binaries of each push as workflow artifacts: the Linux checks use them.
+- The code of lot 1 is never merged. Its findings land in the docs through a separate `docs/window-spike-findings` branch, which is merged.
+- A decision that `docs/specs.md` or `docs/design.md` does not settle is asked to the owner when the lot reaches it. The known ones are listed under each lot.
+
+## Overview
+
+| Lot | Branch                       | Goal                                             | Linux check |
+| --- | ---------------------------- | ------------------------------------------------ | ----------- |
+| 0   | `chore/scaffold`             | Workspace, Docker dev loop, CI checks            | No          |
+| 1   | `spike/windows`              | Validate the overlay windows, never merged       | Yes         |
+| 2   | `feat/todoist-api`           | Todoist API v1 client                            | No          |
+| 3   | `feat/core-sync-read`        | SQLite cache, read sync, Today and Upcoming      | No          |
+| 4a  | `feat/app-runtime`           | Engine thread, settings, keyring, first run      | Yes         |
+| 4b  | `feat/app-theme`             | Theme tokens, fonts, icons, English and French   | Yes         |
+| 5   | `feat/panel-read`            | Bubble and read-only panel: first usable version | Yes         |
+| 6   | `feat/core-offline-queue`    | Offline queue and replay                         | No          |
+| 7a  | `feat/ui-quick-add-complete` | Quick-add, completion, pending tasks             | No          |
+| 7b  | `feat/ui-editor`             | Inline editor, failed changes list               | No          |
+| 8   | `feat/hotkey-tray`           | Hotkey overlay, tray, menus                      | Yes         |
+| 9   | `feat/settings`              | Settings window, OS integration                  | Yes         |
+| 10  | `ci/release`                 | Release build, packages, release workflow        | Yes         |
+| 11  | `chore/release-0.1.0`        | Manual tests, README, v0.1.0                     | Yes         |
+
+## Lot 0: scaffold
+
+Goal: an empty but complete project that builds in Docker and in CI.
+
+- [ ] Cargo workspace: shared version and dependencies, crates `todoist-api` and `bubble-core` (libraries) and `todoist-bubble` (binary opening a minimal eframe window).
+- [ ] `rust-toolchain.toml` pinning the Rust version, the `x86_64-pc-windows-gnu` target, clippy and rustfmt.
+- [ ] `.gitattributes` forcing LF line endings, `.gitignore` (`target`, `dist`, `.env`, `docker-compose.override.yml`).
+- [ ] `Dockerfile.dev`, `docker-compose.yml` (`app-dev`, `develop.watch`), `docker/dev-watch.sh`, `.dockerignore` (specs, section 7).
+- [ ] `ci.flow.yml` and its reusable workflow: format, clippy for both targets, tests, builds of both targets kept as artifacts.
+- [ ] `LICENSE-MIT`, `LICENSE-APACHE`, README with the quick start in its first 20 lines and the "not affiliated with Doist" note.
+- [ ] `AGENTS.md`: commands section.
+
+Done when: `docker compose --profile dev up --build --watch` writes `dist/dev/todoist-bubble.exe`, which opens a window on Windows; a source change rebuilds it; CI is green on the branch.
+
+## Lot 1: window spike
+
+Goal: settle the technical risks of specs section 11 before building the UI. Throwaway code.
+
+- [ ] Borderless, transparent, always-on-top bubble without a taskbar entry, on Windows and on X11.
+- [ ] Drag, snap to the edge of the work area, multi-monitor coordinates.
+- [ ] Second viewport for the panel, anchored to the bubble, closed on focus loss.
+- [ ] Two-layer shadow and transparent margin: do clicks in the margin reach the window below on Windows and X11?
+- [ ] Renderer choice: glow or wgpu, on both targets.
+- [ ] System font loading: Segoe UI files on Windows, fontconfig on Linux.
+- [ ] Linux: X11 with and without a compositor, XWayland on GNOME and KDE.
+
+Done when: the findings are written in specs section 11 and `docs/design.md` (Elevation), through the `docs/window-spike-findings` branch.
+
+## Lot 2: Todoist API client
+
+Goal: the `todoist-api` crate, complete and tested against a mock server.
+
+- [ ] Models: task, project, label, user, due date; priority mapping (UI `p1` is API `4`).
+- [ ] Sync read: full and incremental, resource types `items`, `projects`, `labels`, `user`.
+- [ ] Sync commands with `uuid` and `temp_id`: `item_update` with changed fields only, `item_move`, `item_close`; `sync_status` parsing.
+- [ ] Quick-add endpoint.
+- [ ] Error classes: transient, authentication, permanent, with `retry_after`.
+- [ ] HTTP client: rustls with native roots, timeouts, proxy variables.
+- [ ] Fixtures written from the API documentation, wiremock tests.
+
+Done when: the tests pass in Docker and CI.
+
+## Lot 3: core, store and read sync
+
+Goal: the cache and every query the UI reads.
+
+- [ ] SQLite schema and migrations: `sync_state`, `user`, `items`, `projects`, `labels`, `kv`.
+- [ ] Read sync: full then incremental, deleted and closed tasks removed.
+- [ ] Queries: Today (overdue, today) in the Todoist account's timezone, Upcoming for the next 7 days by day, badge count, assignee filter, Todoist order, parent hints.
+- [ ] Tests on in-memory SQLite, including timezone and day-boundary cases.
+
+Done when: the tests pass in Docker and CI.
+
+## Lot 4a: app runtime
+
+Goal: the application starts, signs in and keeps its cache in sync, with no real UI yet.
+
+- [ ] Engine thread with its tokio runtime, command and event channels, repaint requests.
+- [ ] Logging: daily rotated file kept 7 days, stderr when available, level from the settings.
+- [ ] Paths, `settings.toml` load and save.
+- [ ] Single instance: a second launch signals the first one and exits.
+- [ ] Token in the keyring; first-run window with validation by a full sync; error window when no keyring is available.
+- [ ] Background sync every 60 s; pause on HTTP 401 and 403.
+
+Done when: from a clean machine, entering a token fills the cache and the logs, on Windows and Linux.
+
+## Lot 4b: app look
+
+Goal: everything `docs/design.md` defines, available to the windows.
+
+- [ ] `crates/app/src/theme.rs`: every token, light and dark.
+- [ ] OS theme detection and override.
+- [ ] System font loading, regular and semibold, with fallbacks.
+- [ ] Phosphor icons through `egui-phosphor`.
+- [ ] Fluent catalogs in English and French, locale detection and override.
+- [ ] Shared widgets: primary and secondary buttons, field, switch, segmented control, dropdown.
+
+Done when: the first-run window uses the tokens, in light and dark, in English and French, on Windows and Linux.
+
+## Lot 5: read-only panel
+
+Goal: the first usable version: the bubble shows the count and the panel lists the real tasks.
+
+- [ ] Bubble window: disc, mark, badge, status dots, sizes S, M and L.
+- [ ] Drag, snap, position saved, fallback when its monitor is gone.
+- [ ] Panel anchored to the bubble, resizable with its size saved, closed on focus loss, `Esc` or a bubble click.
+- [ ] Tabs Today and Upcoming with counts, section headers, task rows, empty states.
+- [ ] Footer with the sync status.
+- [ ] Refresh when the panel opens and every 60 s.
+- [ ] Open and close motion, off when the OS disables animations.
+
+Done when: the panel matches the mockups with real data, on Windows and Linux.
+
+## Lot 6: core, offline queue
+
+Goal: every write goes through a queue that survives being offline.
+
+- [ ] `operations` and `id_map` tables.
+- [ ] Enqueueing quick-add, partial update, move and close.
+- [ ] Optimistic update of the cache, reapplied after each sync.
+- [ ] Replay: queue order, batches of up to 100 commands, quick-add flushing the batch, local ids replaced by real ids.
+- [ ] Error classes, backoff from 5 s to 5 min, pause on authentication errors.
+- [ ] Quick-add duplicate guard (`uncertain` state, sync check before resending).
+- [ ] Failed changes: dependent operations, Retry and Discard.
+- [ ] Tests for each of the above.
+
+Done when: the tests pass in Docker and CI.
+
+## Lot 7a: quick-add and completion
+
+Goal: adding and completing tasks, online and offline.
+
+- [ ] Quick-add input in the panel, wired to the queue.
+- [ ] Pending section for tasks not yet parsed.
+- [ ] Completion: strike-through for 1.5 s, then the row is removed; recurring tasks hidden until the next sync.
+- [ ] Pending-sync marks on rows, offline footer, offline dot on the bubble.
+
+Decision to take at the start: what `Enter` does in the panel's quick-add input. The spec only defines the hotkey overlay (add and close).
+
+Done when: adding and completing work online and offline, and the queue replays on reconnection.
+
+## Lot 7b: inline editor and failed changes
+
+Goal: editing tasks and handling refused changes.
+
+- [ ] Inline editor: title, description, due date, priority, project, labels; keyboard shortcuts, Save and Cancel.
+- [ ] Due date as text sent in the account's language, and calendar picker with the recurrence warning.
+- [ ] Only the changed fields are queued; a project change becomes `item_move`.
+- [ ] Failed changes list with Retry and Discard, footer entry, orange dot.
+
+Done when: every field can be edited online and offline, and a refused change shows in the list.
+
+## Lot 8: hotkey, tray and menus
+
+Goal: the three entry points.
+
+- [ ] Global hotkey, default `Ctrl+Alt+Space`, with registration failures reported.
+- [ ] Hotkey overlay: on the monitor under the cursor, add and close on `Enter`, keyboard navigation, closed on focus loss.
+- [ ] Tray on Windows with `tray-icon`: left click opens the panel, right click opens the menu, icon variants, tooltip.
+- [ ] Tray on Linux with `ksni`: same behavior.
+- [ ] Bubble right-click menu; "Show bubble" toggle.
+
+Decision to take at the start: on Linux, a native context menu for the bubble needs GTK, which the application does not use. The options are a menu drawn with egui on Linux, or adding GTK.
+
+Done when: the three entry points work on Windows and Linux.
+
+## Lot 9: settings and OS integration
+
+Goal: every setting of specs section 4.9 and the remaining OS behaviors.
+
+- [ ] Settings window with every row.
+- [ ] Hotkey recorder and re-registration.
+- [ ] Start with the OS, registered at first launch.
+- [ ] Theme, language, bubble size and log level applied at once.
+- [ ] Sign out with its confirmation; "Open logs folder".
+- [ ] Bubble hidden over fullscreen windows, on Windows and X11.
+
+Done when: every setting works and survives a restart, on Windows and Linux.
+
+## Lot 10: release pipeline
+
+Goal: a `v*` tag produces a GitHub Release with every package.
+
+- [ ] `Dockerfile.prod`: `builder`, `package` and `artifacts` stages (specs, section 7.5).
+- [ ] `packaging/windows/` NSIS script: Start menu entry, uninstaller that removes the autostart entry.
+- [ ] `packaging/linux/` `.desktop` file and icon; cargo-deb metadata with dependencies.
+- [ ] Package names and `SHA256SUMS`.
+- [ ] `cliff.toml` and `CHANGELOG.md`.
+- [ ] `release.flow.yml`: checks, tag and version match, build, release notes, GitHub Release.
+
+Done when: the prod build writes every package to `dist/` locally, the `.deb` and the archive install on the Linux machine, and a pre-release tag produces a GitHub Release.
+
+## Lot 11: finish and v0.1.0
+
+Goal: the first public release.
+
+- [ ] Manual test checklist run on Windows 10 or 11 and on Linux (X11, and XWayland on GNOME or KDE).
+- [ ] README: installation, usage, known limitations.
+- [ ] Specs section 12 defaults confirmed or changed.
+- [ ] Version bump, changelog, tag `v0.1.0`.
+
+Done when: v0.1.0 is published on GitHub Releases.
