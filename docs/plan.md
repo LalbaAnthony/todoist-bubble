@@ -7,7 +7,7 @@ Version 0.1 of the plan, written on 2026-12-15 with the project owner. It splits
 - [x] Lot 0: scaffold
 - [ ] Lot 1: window spike
 - [x] Lot 2: Todoist API client
-- [ ] Lot 3: core, store and read sync
+- [x] Lot 3: core, store and read sync
 - [ ] Lot 4a: app runtime
 - [ ] Lot 4b: app look
 - [ ] Lot 5: read-only panel
