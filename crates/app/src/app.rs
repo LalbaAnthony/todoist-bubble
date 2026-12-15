@@ -20,6 +20,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(16);
 /// A bubble click this soon after the panel closed on focus loss is the click that caused the loss.
 const REOPEN_GUARD: Duration = Duration::from_millis(400);
 const FIX_UP_INTERVAL: Duration = Duration::from_secs(1);
+/// A longer pause between two bubble frames goes to the event log.
+const FRAME_GAP_LOGGED: Duration = Duration::from_millis(100);
 const MAX_EVENTS: usize = 300;
 const MAX_FRAME_SAMPLES: usize = 600;
 
@@ -68,18 +70,21 @@ pub struct SpikeApp {
     panel: Option<Panel>,
     panel_closed_by_focus_at: Option<Instant>,
     last_fix_up: Option<Instant>,
+    last_bubble_frame: Option<Instant>,
     frame_cpu: VecDeque<f32>,
     report_status: String,
     smoke: Option<SmokeRun>,
 }
 
-/// `--smoke`: opens the panel, saves the report and quits, without any input.
+/// `--smoke`: opens the panel, closes it, saves the report and quits, without any input.
 struct SmokeRun {
     panel_requested: bool,
+    panel_closed: bool,
 }
 
 const SMOKE_OPEN_PANEL_AFTER: Duration = Duration::from_secs(2);
-const SMOKE_REPORT_AFTER: Duration = Duration::from_secs(5);
+const SMOKE_CLOSE_PANEL_AFTER: Duration = Duration::from_millis(3500);
+const SMOKE_REPORT_AFTER: Duration = Duration::from_secs(6);
 
 impl SpikeApp {
     pub fn new(
@@ -107,10 +112,12 @@ impl SpikeApp {
             panel: None,
             panel_closed_by_focus_at: None,
             last_fix_up: None,
+            last_bubble_frame: None,
             frame_cpu: VecDeque::new(),
             report_status: String::new(),
             smoke: smoke.then_some(SmokeRun {
                 panel_requested: false,
+                panel_closed: false,
             }),
         };
         if let Err(err) = &app.platform {
@@ -187,6 +194,17 @@ impl SpikeApp {
 
     fn bubble_ui(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let now = Instant::now();
+        if let Some(gap) = self.last_bubble_frame.map(|last| now - last)
+            && gap >= FRAME_GAP_LOGGED
+        {
+            self.log(format!(
+                "no bubble frame for {} ms (polled every {} ms)",
+                gap.as_millis(),
+                POLL_INTERVAL.as_millis()
+            ));
+        }
+        self.last_bubble_frame = Some(now);
         if self.first_frame.is_none() {
             let elapsed = self.started.elapsed();
             self.first_frame = Some(elapsed);
@@ -279,6 +297,11 @@ impl SpikeApp {
             smoke.panel_requested = true;
             self.log("smoke run: opening the panel");
             self.open_panel(disc_phys, ppp);
+            return;
+        }
+        if !smoke.panel_closed && elapsed >= SMOKE_CLOSE_PANEL_AFTER {
+            smoke.panel_closed = true;
+            self.close_panel("smoke run");
             return;
         }
         if elapsed >= SMOKE_REPORT_AFTER {
