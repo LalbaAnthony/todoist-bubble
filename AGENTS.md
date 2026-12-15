@@ -7,6 +7,7 @@ Bubble for Todoist (repository, crates and binary `todoist-bubble`): an unoffici
 ## Structure
 
 - `docs/specs.md`: the v1 specification, the source of truth for scope, UX, Todoist integration, architecture, Docker, CI and testing.
+- `docs/design.md`: the visual design: color, type, spacing, radius, elevation and motion tokens, icons and component styles.
 
 ## Workflows
 
@@ -31,3 +32,4 @@ Bubble for Todoist (repository, crates and binary `todoist-bubble`): an unoffici
 ## References
 
 - `docs/specs.md`: read it before any change; it describes what to build and how.
+- `docs/design.md`: read it before writing or changing any UI; components use its tokens only, never a raw color, size, radius or shadow.

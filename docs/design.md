@@ -1,0 +1,173 @@
+# Bubble for Todoist: visual design
+
+Version 0.1 of the visual design, written on 2026-12-15 with the project owner. It completes `docs/specs.md`, which defines the windows, their layout and their behavior; this document defines how they look.
+
+Code tokens: `crates/app/src/theme.rs`, to be created with the app crate. Every token below exists there under the same name, with a light and a dark value; a change to one is made in both, in the same change. Components use tokens only, never a raw color, size, radius or shadow.
+
+Mockups: the canvas "Bubble for Todoist UI mockups" (`https://claude.ai/artifact/ThczKjvbUTeo1X2BotE8BR`, private to the owner). Mockup icons are hand-drawn stand-ins for the Phosphor icons named below.
+
+## Subject
+
+A quick-glance Todoist companion parked at the edge of a Windows or Linux desktop, opened many times a day for a few seconds by someone who already lives in Todoist.
+
+## Source of identity
+
+Todoist's list habits make the overlay instantly familiar: round checkboxes colored by priority, flat rows separated by hairlines, a quiet meta line, due dates colored by how close they are. The application's own identity comes from the bubble, a physical-feeling graphite object on the screen edge that the panel grows out of. Todoist's brand red, logo and exact look are not used, so the application never passes as a Doist product (`docs/specs.md`, sections 1 and 11).
+
+## Palette
+
+Neutrals are warm, tinted slightly toward the graphite accent; there is no pure gray. Color is spent on meaning only: priorities, dates, the badge and the status marks. The accent is graphite, so it never competes with them.
+
+| Token            | Light     | Dark      | Role                                                                     | Why                                                                    |
+| ---------------- | --------- | --------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
+| `surface`        | `#FDFCFB` | `#1E1C1A` | Window background                                                        | Warm white, warm near-black                                            |
+| `surface_sunken` | `#F5F3F0` | `#171614` | Inputs, editor area, hover, selected menu item                           | One step below the surface                                             |
+| `surface_raised` | `#FDFCFB` | `#262421` | Menus, dropdowns, keyboard-selected row in dark                          | In dark mode depth comes from lighter surfaces                         |
+| `hairline`       | `#E9E6E2` | `#34312D` | Row separators, window borders                                           | Separates without boxing                                               |
+| `border_control` | `#DCD8D3` | `#4A4642` | Field and button borders                                                 | Visible on the sunken editor area                                      |
+| `text`           | `#1F1D1B` | `#EEEBE7` | Titles, body text                                                        | 16.4:1 and 14.3:1 on `surface`                                         |
+| `text_muted`     | `#6E6963` | `#A39D96` | Meta line, section dates, placeholders, footer                           | 5.3:1 and 6.3:1 on `surface`                                           |
+| `accent`         | `#2B2926` | `#E6E2DD` | Bubble, active tab underline, focus ring, primary button, checked switch | Graphite: calm, distinct from Todoist red                              |
+| `on_accent`      | `#FFFFFF` | `#1F1D1B` | Text and icons on `accent`                                               | 14.5:1 and 13.0:1                                                      |
+| `priority_1`     | `#CF3F37` | `#E8675F` | p1 checkbox ring and fill                                                | Todoist semantics, own values                                          |
+| `priority_2`     | `#C46A0A` | `#F09A3E` | p2 checkbox ring and fill                                                |                                                                        |
+| `priority_3`     | `#2F6FD6` | `#6F9BEA` | p3 checkbox ring and fill                                                |                                                                        |
+| `priority_4`     | `#8A847D` | `#7D7770` | p4 checkbox ring (no fill)                                               | 3.6:1 and 3.8:1, enough for a UI component                             |
+| `date_overdue`   | `#BF3830` | `#E8675F` | Overdue dates and times                                                  | 5.35:1 light, 4.95:1 on a hovered row                                  |
+| `date_today`     | `#187A42` | `#4CC07F` | Times of tasks due today                                                 | 5.25:1 and 7.4:1                                                       |
+| `date_tomorrow`  | `#A65808` | `#E8A04A` | Tomorrow; failed changes entry                                           | 5.09:1 and 7.7:1                                                       |
+| `date_week`      | `#7A4FC9` | `#A78BEA` | The rest of the next 7 days                                              | 5.4:1 and 6.1:1                                                        |
+| `badge`          | `#CF3F37` | `#CF3F37` | Bubble count badge                                                       | Same in both themes: the badge sits on the desktop, not on our surface |
+| `on_badge`       | `#FFFFFF` | `#FFFFFF` | Badge number                                                             | 4.75:1                                                                 |
+| `status_offline` | `#8A847D` | `#8A847D` | Offline dot on the bubble and the tray icon                              | A defined state (spec 4.2)                                             |
+| `status_failed`  | `#C46A0A` | `#C46A0A` | Failed-changes dot, warning icons                                        | A defined state (spec 4.2)                                             |
+| `danger`         | `#BF3830` | `#E8675F` | Sign out, Discard                                                        | Text buttons only, never a filled button                               |
+
+Checkbox fill: the priority color at 12% opacity in light mode and 14% in dark mode for p1 to p3; when a task is being completed, the full priority color with a check in `surface`.
+
+Accent budget: per window, the accent appears on at most the focus ring, the active tab underline, one primary button and checked controls. It is never used for decoration.
+
+## Typography
+
+| Family                                                                                                                                                                                         | Token     | Use        | Why                                          |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | ---------- | -------------------------------------------- |
+| System UI font, loaded at runtime: Segoe UI Variable or Segoe UI on Windows; the desktop's default UI font on Linux, found through fontconfig, with Noto Sans then egui's default as fallbacks | `font_ui` | Everything | Owner decision: native feel, nothing bundled |
+
+Two weights only, regular and semibold: egui loads each weight as a separate font file, so the app loads the regular and semibold files of the system family (on Windows `segoeui.ttf` and `seguisb.ttf`).
+
+| Token               | Size | Line height | Weight                    | Use                                                         |
+| ------------------- | ---- | ----------- | ------------------------- | ----------------------------------------------------------- |
+| `type_window_title` | 16   | 22          | semibold                  | First-run heading                                           |
+| `type_quick_add`    | 15   | 22          | regular                   | Quick-add input                                             |
+| `type_task`         | 14   | 20          | regular                   | Task title, editor title field, failed change task          |
+| `type_control`      | 13   | 18          | regular                   | Description, buttons, menus, settings labels                |
+| `type_section`      | 13   | 18          | semibold                  | Tabs, section headers, settings group titles, button labels |
+| `type_meta`         | 12   | 16          | regular                   | Meta line, section dates, footer, field labels, captions    |
+| `type_badge`        | 11   | 14          | semibold, tabular figures | Badge, keyboard keys                                        |
+
+Sizes are in logical pixels and follow the OS display scaling. Counts use tabular figures.
+
+## Spacing and density
+
+Comfortable density, close to Todoist: two-line task rows of about 52 px, so about 8 tasks show in the default 380×560 panel.
+
+| Token      | Value | Use                                                     |
+| ---------- | ----- | ------------------------------------------------------- |
+| `space_1`  | 2     | Title to meta line                                      |
+| `space_2`  | 4     | Icon to its text, field label to field                  |
+| `space_3`  | 6     | Section header bottom padding                           |
+| `space_4`  | 8     | Row vertical padding, gaps between buttons              |
+| `space_5`  | 10    | Checkbox to text, items of the meta line, editor fields |
+| `space_6`  | 12    | Quick-add block padding                                 |
+| `space_7`  | 14    | Panel horizontal padding, section header top padding    |
+| `space_8`  | 16    | Hotkey overlay padding, settings groups                 |
+| `space_9`  | 20    | Gap between tabs, settings horizontal padding           |
+| `space_10` | 24    | First-run window padding                                |
+
+Fixed heights: quick-add input 40 (48 in the hotkey overlay), tab bar 40, footer 36, settings rows 40, buttons 28 to 32, editor fields 34, checkbox 18.
+
+## Radius
+
+| Token            | Value | Applies to                                                            |
+| ---------------- | ----- | --------------------------------------------------------------------- |
+| `radius_round`   | full  | Bubble, checkboxes, badge, status dots, switches                      |
+| `radius_window`  | 10    | Panel, hotkey overlay, settings and first-run windows                 |
+| `radius_menu`    | 8     | Menus, dropdowns                                                      |
+| `radius_control` | 6     | Inputs, buttons, segmented controls, keyboard-selected row            |
+| `radius_inner`   | 4     | Segmented items, keyboard keys, menu item highlight, label checkboxes |
+
+Labels are plain text with a tag icon, never colored chips.
+
+## Elevation
+
+Each level combines a tight and a diffuse shadow, tinted with the text color in light mode and black in dark mode. Nothing inside a window has a shadow except menus and dropdowns.
+
+| Token            | Light                                                     | Dark                                                | Applies to                 |
+| ---------------- | --------------------------------------------------------- | --------------------------------------------------- | -------------------------- |
+| `shadow_window`  | `0 1 2 rgba(31,29,27,.10)` + `0 10 28 rgba(31,29,27,.20)` | `0 1 2 rgba(0,0,0,.40)` + `0 10 28 rgba(0,0,0,.50)` | Panel, settings, first run |
+| `shadow_overlay` | `0 1 2 rgba(31,29,27,.10)` + `0 16 40 rgba(31,29,27,.24)` | `0 1 2 rgba(0,0,0,.40)` + `0 16 40 rgba(0,0,0,.55)` | Hotkey overlay             |
+| `shadow_bubble`  | `0 1 2 rgba(31,29,27,.20)` + `0 6 16 rgba(31,29,27,.25)`  | `0 1 2 rgba(0,0,0,.45)` + `0 6 16 rgba(0,0,0,.45)`  | Bubble                     |
+| `shadow_menu`    | `0 1 2 rgba(31,29,27,.10)` + `0 8 20 rgba(31,29,27,.18)`  | `0 1 2 rgba(0,0,0,.40)` + `0 8 20 rgba(0,0,0,.50)`  | Dropdowns drawn by the app |
+
+Implementation notes: egui's `Frame` takes a single `Shadow`, so the second layer is painted separately. A shadow outside a borderless window needs a transparent margin around it; on Windows that margin still catches clicks unless hit-testing ignores it. Both are validated in the first implementation spike, with transparency (`docs/specs.md`, section 11).
+
+## Motion
+
+Motion only answers a user action; nothing moves on its own.
+
+| Moment                        | Motion                                                                       |
+| ----------------------------- | ---------------------------------------------------------------------------- |
+| Panel or hotkey overlay opens | 120 ms ease-out fade, scale from 0.98 toward the bubble or the screen center |
+| Panel closes                  | 80 ms fade                                                                   |
+| Task completed                | Strike-through and muted title for 1.5 s, then the row collapses in 120 ms   |
+| Tab switch, hover, menus      | Instant                                                                      |
+
+When the OS turns animations off (Windows "Animation effects", GNOME "Animations"), every transition is instant; the 1.5 s strike-through stays, since it is feedback, not animation.
+
+## Icons
+
+Phosphor, regular weight, through the `egui-phosphor` crate. Default size 16 px; 12 to 13 px in meta lines; 14 px in the footer; always in the text color of their context.
+
+| Use                            | Phosphor icon                                     |
+| ------------------------------ | ------------------------------------------------- |
+| Quick-add                      | `Plus`                                            |
+| Due date, date picker          | `CalendarBlank`                                   |
+| Time (Upcoming rows)           | `Clock`                                           |
+| Recurring                      | `Repeat`                                          |
+| Label                          | `Tag`                                             |
+| Project                        | `Hash`                                            |
+| Parent task hint               | `ArrowElbowDownRight`                             |
+| Settings                       | `SlidersHorizontal`                               |
+| Synced, offline                | `CloudCheck`, `CloudSlash`                        |
+| Pending change                 | `ArrowsClockwise`                                 |
+| Failed change                  | `Warning`                                         |
+| Priority                       | `Flag` (filled for p1 to p3, outline for p4)      |
+| Back, dropdowns, close, checks | `CaretLeft`, `CaretDown`, `CaretUp`, `X`, `Check` |
+
+The application mark is our own: a rounded check with a small dot, in `on_accent` on an `accent` disc. It is the bubble, the tray icon and the window icon. It never resembles the Todoist logo.
+
+## Components
+
+- Bubble: `accent` disc of 40, 52 or 64 px with the application mark; badge on its top-right edge, `badge` with a 2 px ring in `surface`, `99+` above 99; status dot of 14 px at its bottom-right with the same ring.
+- Tray icon: the application mark on a 16 px disc, with a 10 px status dot when offline or when changes failed. The tray menu and the bubble menu are native OS menus: only their content and order are ours.
+- Quick-add input: `surface_sunken` field with a `Plus` icon; focus ring 2 px in `accent`. Its label is hidden but present for screen readers; the placeholder shows an example, never the label.
+- Tabs: semibold labels with a muted count; the active tab has `text` color and a 2 px `accent` underline.
+- Section header: `type_section` name followed by the date in `type_meta`, baseline-aligned.
+- Task row: checkbox, then the title on one line with ellipsis, then the meta line: date or time in its date color, recurring icon, labels, parent hint, and the project pushed to the right. Hairline below. Hover: `surface_sunken`. Keyboard selection: 2 px `accent` outline inside the row, with `radius_control`.
+- Pending task (offline quick-add): dashed `priority_4` ring, raw text in `text_muted`, meta line "Not parsed yet" with `ArrowsClockwise`.
+- Inline editor: the row expands into a `surface_sunken` block with labelled fields in this order: Title, Description, then a two-column grid of Due date (text field with a calendar button), Priority (four segmented buttons with colored flags), Project (dropdown), Labels (dropdown of existing labels with checkboxes). Bottom line: the key hint "Enter saves, Esc cancels" on the left, Cancel and Save on the right.
+- Empty states: an Upcoming day with no task shows "Nothing due" under its header. An empty Today tab shows "Nothing left for today." with a "See upcoming tasks" button.
+- Footer: sync status on the left (`CloudCheck` "Synced at …", `CloudSlash` "Offline, N changes queued"); the "N failed changes" entry in `date_tomorrow` with `Warning`; settings button on the right.
+- Failed changes list: replaces tabs and list; a back button and the title "Failed changes" with a count; each entry shows the kind of change, the task, the error with a `Warning` icon, then Discard on the left in `danger` and Retry on the right.
+- Settings rows: label on the left, control on the right, hairline below. Switches: 36×20, `priority_4` track when off, `accent` when on. Segmented controls: selected item filled with `accent`. Destructive actions are text buttons in `danger`, on their own row.
+- Primary button: `accent` fill, `on_accent` text, one per window at most. Secondary button: `surface_sunken` fill with a `border_control` border.
+
+## Dark mode
+
+Surfaces get lighter as they rise: `surface_sunken` `#171614`, `surface` `#1E1C1A`, `surface_raised` `#262421`. Window edges keep a `hairline` border so the windows stay distinct on dark wallpapers. Priority and date colors are lighter and less saturated than in light mode. The bubble becomes a light graphite disc (`#E6E2DD`) with a dark mark, so it stays visible on dark wallpapers. No glow anywhere.
+
+## Intentional exceptions
+
+| Rule | What                                      | Why                                                                           |
+| ---- | ----------------------------------------- | ----------------------------------------------------------------------------- |
+| T1   | The system UI font is used for everything | Owner decision on 2026-12-15: a native feel and nothing bundled in the binary |

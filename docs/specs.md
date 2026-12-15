@@ -34,16 +34,18 @@ The application is unofficial and not affiliated with Doist. The README states t
 
 ## 3. Platforms and compatibility
 
-| Item | Support |
-| --- | --- |
-| Windows | Windows 10 and 11, x86_64, target `x86_64-pc-windows-gnu` (mingw-w64) |
-| Linux | x86_64, target `x86_64-unknown-linux-gnu`, glibc 2.36 or later: Debian 12, Ubuntu 24.04 and later |
-| Linux display | X11 only. On Wayland sessions the application runs through XWayland |
-| Linux keyring | A running Secret Service provider (gnome-keyring, KWallet) is required |
-| Linux tray | A StatusNotifierItem host. GNOME needs the AppIndicator extension; without one, the tray icon is absent and the bubble and hotkey still work |
-| Architectures | x86_64 only |
+| Item          | Support                                                                                                                                      |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Windows       | Windows 10 and 11, x86_64, target `x86_64-pc-windows-gnu` (mingw-w64)                                                                        |
+| Linux         | x86_64, target `x86_64-unknown-linux-gnu`, glibc 2.36 or later: Debian 12, Ubuntu 24.04 and later                                            |
+| Linux display | X11 only. On Wayland sessions the application runs through XWayland                                                                          |
+| Linux keyring | A running Secret Service provider (gnome-keyring, KWallet) is required                                                                       |
+| Linux tray    | A StatusNotifierItem host. GNOME needs the AppIndicator extension; without one, the tray icon is absent and the bubble and hotkey still work |
+| Architectures | x86_64 only                                                                                                                                  |
 
 ## 4. User experience
+
+This section defines the windows, their layout and their behavior. Their look (colors, type, spacing, radius, shadows, motion, icons, component styles) is defined in `docs/design.md`.
 
 ### 4.1 Entry points
 
@@ -93,6 +95,7 @@ Only one instance runs at a time: launching the application again opens the pane
 - Subtasks are flat rows with a small `↳ parent title` hint.
 - A row shows: a checkbox colored by priority, the title on one line, and a meta line with the due time, a recurring mark, the project name and the labels. A row with queued changes shows a pending-sync mark.
 - Tasks added offline by quick-add, not yet parsed by Todoist, appear in a Pending section at the top of the Today tab, with their raw text.
+- An Upcoming day with no task keeps its header and shows "Nothing due". An empty Today tab shows "Nothing left for today." with a button that opens the Upcoming tab.
 
 ### 4.6 Quick-add
 
@@ -113,23 +116,23 @@ Only one instance runs at a time: launching the application again opens the pane
 - Priority: `p1` to `p4`.
 - Project: a list of the synced projects.
 - Labels: picked among the existing labels; new labels cannot be created.
-- `Enter` in the title, `Ctrl+Enter` in the description, or a click outside saves; `Esc` cancels. Only the fields that changed are sent.
+- `Enter` in the title, `Ctrl+Enter` in the description, a click outside, or the Save button saves; `Esc` or the Cancel button cancels. Only the fields that changed are sent.
 - Offline, a natural-language due date is queued as raw text and shown as pending until Todoist parses it.
 
 ### 4.9 Settings window
 
-A regular, decorated window, opened from the tray menu, the bubble menu and a gear icon in the panel footer. Saved to `settings.toml`.
+A regular, decorated window, opened from the tray menu, the bubble menu and a settings icon in the panel footer. Saved to `settings.toml`.
 
-| Setting | Values | Default |
-| --- | --- | --- |
-| API token | masked; Replace, Sign out | entered at first run |
-| Global hotkey | key recorder | `Ctrl+Alt+Space` |
-| Start with the OS | on, off | on |
-| Show bubble | on, off | on |
-| Bubble size | S, M, L | M |
-| Theme | System, Light, Dark | System |
-| Language | System, English, Français | System |
-| Log level | error, warn, info, debug, trace | info |
+| Setting           | Values                          | Default              |
+| ----------------- | ------------------------------- | -------------------- |
+| API token         | masked; Replace, Sign out       | entered at first run |
+| Global hotkey     | key recorder                    | `Ctrl+Alt+Space`     |
+| Start with the OS | on, off                         | on                   |
+| Show bubble       | on, off                         | on                   |
+| Bubble size       | S, M, L                         | M                    |
+| Theme             | System, Light, Dark             | System               |
+| Language          | System, English, Français       | System               |
+| Log level         | error, warn, info, debug, trace | info                 |
 
 - Sign out deletes the token from the keyring and clears the local cache and queue, after a confirmation that names the number of queued changes that would be lost.
 - When the hotkey cannot be registered (taken by another application), the settings window and the tray tooltip show it; the application keeps running.
@@ -178,14 +181,14 @@ A regular, decorated window, opened from the tray menu, the bubble menu and a ge
 
 Every change goes through the local queue, online or offline; online, the queue is drained at once. Mapping to the API:
 
-| Change | API call |
-| --- | --- |
-| Quick-add | `POST /api/v1/tasks/quick` with `text` |
-| Edit title, description, priority, labels, due | Sync command `item_update` with only the changed fields |
-| Due date as natural language | `item_update` with `due: {"string": "<text>", "lang": "<account language>"}` |
-| Due date from the picker | `item_update` with `due: {"date": "<date or datetime>"}` |
-| Change project | Sync command `item_move` with `project_id` |
-| Complete | Sync command `item_close` (archives a task, moves a recurring task to its next occurrence) |
+| Change                                         | API call                                                                                   |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Quick-add                                      | `POST /api/v1/tasks/quick` with `text`                                                     |
+| Edit title, description, priority, labels, due | Sync command `item_update` with only the changed fields                                    |
+| Due date as natural language                   | `item_update` with `due: {"string": "<text>", "lang": "<account language>"}`               |
+| Due date from the picker                       | `item_update` with `due: {"date": "<date or datetime>"}`                                   |
+| Change project                                 | Sync command `item_move` with `project_id`                                                 |
+| Complete                                       | Sync command `item_close` (archives a task, moves a recurring task to its next occurrence) |
 
 - Priority mapping: UI `p1` is API `4`, UI `p4` is API `1`.
 - `item_update` with `labels` replaces the whole list.
@@ -210,11 +213,11 @@ Todoist allows 100 full syncs and 1000 incremental syncs per user per 15 minutes
 
 ### 6.1 Cargo workspace
 
-| Crate | Path | Kind | Role |
-| --- | --- | --- | --- |
-| `todoist-api` | `crates/todoist-api` | library | Typed client for Todoist API v1: sync read, sync commands, quick-add, models, error classes. No knowledge of the cache or the UI |
-| `bubble-core` | `crates/core` | library | SQLite store, sync engine, operation queue and replay, domain queries (Today, Upcoming, badge), settings model. No GUI dependency, fully testable headless |
-| `todoist-bubble` | `crates/app` | binary `todoist-bubble` | egui windows, tray, global hotkey, keyring, autostart, fullscreen detection, i18n, logging setup |
+| Crate            | Path                 | Kind                    | Role                                                                                                                                                       |
+| ---------------- | -------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `todoist-api`    | `crates/todoist-api` | library                 | Typed client for Todoist API v1: sync read, sync commands, quick-add, models, error classes. No knowledge of the cache or the UI                           |
+| `bubble-core`    | `crates/core`        | library                 | SQLite store, sync engine, operation queue and replay, domain queries (Today, Upcoming, badge), settings model. No GUI dependency, fully testable headless |
+| `todoist-bubble` | `crates/app`         | binary `todoist-bubble` | egui windows, tray, global hotkey, keyring, autostart, fullscreen detection, i18n, logging setup                                                           |
 
 All crates use edition 2024 and `publish = false`. The Rust version is pinned in `rust-toolchain.toml`.
 
@@ -227,51 +230,52 @@ All crates use edition 2024 and `publish = false`. The Rust version is pinned in
 
 ### 6.3 Main dependencies
 
-| Need | Crate |
-| --- | --- |
-| GUI | `eframe`, `egui`, `egui_extras` (date picker) |
-| HTTP | `reqwest` with rustls and native roots |
-| Async runtime | `tokio` |
-| Serialization | `serde`, `serde_json`, `toml` |
-| Local store | `rusqlite` with the `bundled` feature |
-| Dates and timezones | `chrono`, `chrono-tz` |
-| Ids | `uuid` |
-| Errors | `thiserror` in libraries, `anyhow` in the binary |
-| Tray, Windows | `tray-icon` |
-| Tray, Linux | `ksni` |
-| Global hotkey | `global-hotkey` |
-| Keyring | `keyring` (Windows Credential Manager, Secret Service through zbus) |
-| Autostart | `auto-launch` |
-| Single instance | a named local socket or mutex, crate chosen at implementation |
-| i18n | Fluent (`fluent-bundle`) with `sys-locale` |
-| OS theme | `dark-light` |
-| Paths | `directories` |
-| Logging | `tracing`, `tracing-subscriber`, `tracing-appender` |
-| Tests | `wiremock`, `tokio` test runtime |
+| Need                | Crate                                                               |
+| ------------------- | ------------------------------------------------------------------- |
+| GUI                 | `eframe`, `egui`, `egui_extras` (date picker)                       |
+| Icons               | `egui-phosphor` (Phosphor, regular weight)                          |
+| HTTP                | `reqwest` with rustls and native roots                              |
+| Async runtime       | `tokio`                                                             |
+| Serialization       | `serde`, `serde_json`, `toml`                                       |
+| Local store         | `rusqlite` with the `bundled` feature                               |
+| Dates and timezones | `chrono`, `chrono-tz`                                               |
+| Ids                 | `uuid`                                                              |
+| Errors              | `thiserror` in libraries, `anyhow` in the binary                    |
+| Tray, Windows       | `tray-icon`                                                         |
+| Tray, Linux         | `ksni`                                                              |
+| Global hotkey       | `global-hotkey`                                                     |
+| Keyring             | `keyring` (Windows Credential Manager, Secret Service through zbus) |
+| Autostart           | `auto-launch`                                                       |
+| Single instance     | a named local socket or mutex, crate chosen at implementation       |
+| i18n                | Fluent (`fluent-bundle`) with `sys-locale`                          |
+| OS theme            | `dark-light`                                                        |
+| Paths               | `directories`                                                       |
+| Logging             | `tracing`, `tracing-subscriber`, `tracing-appender`                 |
+| Tests               | `wiremock`, `tokio` test runtime                                    |
 
 ### 6.4 Local store
 
 One SQLite database in WAL mode, schema migrations applied at startup.
 
-| Table | Content |
-| --- | --- |
-| `sync_state` | `sync_token`, time of the last full and incremental sync |
-| `user` | id, timezone, language |
-| `items` | synced tasks, with the fields used by the UI and the raw JSON |
-| `projects`, `labels` | synced projects and labels |
-| `operations` | queued and failed changes: id, `uuid`, kind, payload, local task id, state (`queued`, `in_flight`, `uncertain`, `failed`), attempts, last error, timestamps |
-| `id_map` | local task id to Todoist id |
-| `kv` | UI state: bubble position, window sizes |
+| Table                | Content                                                                                                                                                     |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sync_state`         | `sync_token`, time of the last full and incremental sync                                                                                                    |
+| `user`               | id, timezone, language                                                                                                                                      |
+| `items`              | synced tasks, with the fields used by the UI and the raw JSON                                                                                               |
+| `projects`, `labels` | synced projects and labels                                                                                                                                  |
+| `operations`         | queued and failed changes: id, `uuid`, kind, payload, local task id, state (`queued`, `in_flight`, `uncertain`, `failed`), attempts, last error, timestamps |
+| `id_map`             | local task id to Todoist id                                                                                                                                 |
+| `kv`                 | UI state: bubble position, window sizes                                                                                                                     |
 
 ### 6.5 Files
 
-| File | Windows | Linux |
-| --- | --- | --- |
-| Settings | `%APPDATA%\todoist-bubble\config\settings.toml` | `$XDG_CONFIG_HOME/todoist-bubble/settings.toml` |
-| Cache | `%LOCALAPPDATA%\todoist-bubble\data\cache.sqlite3` | `$XDG_DATA_HOME/todoist-bubble/cache.sqlite3` |
-| Logs | `%LOCALAPPDATA%\todoist-bubble\data\logs\` | `$XDG_STATE_HOME/todoist-bubble/logs/` |
-| Token | Credential Manager, service `todoist-bubble`, account `api-token` | Secret Service, same service and account |
-| Autostart | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | `~/.config/autostart/todoist-bubble.desktop` |
+| File      | Windows                                                           | Linux                                           |
+| --------- | ----------------------------------------------------------------- | ----------------------------------------------- |
+| Settings  | `%APPDATA%\todoist-bubble\config\settings.toml`                   | `$XDG_CONFIG_HOME/todoist-bubble/settings.toml` |
+| Cache     | `%LOCALAPPDATA%\todoist-bubble\data\cache.sqlite3`                | `$XDG_DATA_HOME/todoist-bubble/cache.sqlite3`   |
+| Logs      | `%LOCALAPPDATA%\todoist-bubble\data\logs\`                        | `$XDG_STATE_HOME/todoist-bubble/logs/`          |
+| Token     | Credential Manager, service `todoist-bubble`, account `api-token` | Secret Service, same service and account        |
+| Autostart | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`              | `~/.config/autostart/todoist-bubble.desktop`    |
 
 ### 6.6 Logging
 
@@ -305,13 +309,13 @@ The project follows the team's Docker conventions where they apply, with these d
 
 ### 7.3 Files
 
-| File | Role |
-| --- | --- |
-| `docker-compose.yml` | `name: todoist-bubble`, one service `app-dev` in the `dev` profile |
-| `Dockerfile.dev` | Dev toolchain image |
-| `Dockerfile.prod` | Release build and packaging |
-| `.dockerignore` | Shared by both: excludes `.git`, `.env*`, `target`, `dist` and local artifacts |
-| `docker/dev-watch.sh` | Build, test and lint loop run by `app-dev` |
+| File                  | Role                                                                           |
+| --------------------- | ------------------------------------------------------------------------------ |
+| `docker-compose.yml`  | `name: todoist-bubble`, one service `app-dev` in the `dev` profile             |
+| `Dockerfile.dev`      | Dev toolchain image                                                            |
+| `Dockerfile.prod`     | Release build and packaging                                                    |
+| `.dockerignore`       | Shared by both: excludes `.git`, `.env*`, `target`, `dist` and local artifacts |
+| `docker/dev-watch.sh` | Build, test and lint loop run by `app-dev`                                     |
 
 ### 7.4 Development
 
@@ -332,13 +336,13 @@ The project follows the team's Docker conventions where they apply, with these d
   - `artifacts`: `FROM scratch`, holding only `/dist`.
 - Packages:
 
-| File | Content |
-| --- | --- |
-| `bubble-for-todoist-<version>-windows-x86_64.zip` | `todoist-bubble.exe`, licenses, README |
-| `bubble-for-todoist-<version>-windows-x86_64-setup.exe` | NSIS installer: Start menu entry, uninstaller that also removes the autostart entry |
-| `bubble-for-todoist-<version>-linux-x86_64.tar.gz` | binary, `.desktop` file, icon, licenses, README |
-| `todoist-bubble_<version>_amd64.deb` | cargo-deb package declaring the X11, OpenGL and D-Bus runtime dependencies and recommending a Secret Service provider |
-| `SHA256SUMS` | checksums of the files above |
+| File                                                    | Content                                                                                                               |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `bubble-for-todoist-<version>-windows-x86_64.zip`       | `todoist-bubble.exe`, licenses, README                                                                                |
+| `bubble-for-todoist-<version>-windows-x86_64-setup.exe` | NSIS installer: Start menu entry, uninstaller that also removes the autostart entry                                   |
+| `bubble-for-todoist-<version>-linux-x86_64.tar.gz`      | binary, `.desktop` file, icon, licenses, README                                                                       |
+| `todoist-bubble_<version>_amd64.deb`                    | cargo-deb package declaring the X11, OpenGL and D-Bus runtime dependencies and recommending a Secret Service provider |
+| `SHA256SUMS`                                            | checksums of the files above                                                                                          |
 
 - MSI is not produced: WiX needs Windows.
 
@@ -385,7 +389,8 @@ The project follows the team's Docker conventions where they apply, with these d
 ├── .github/workflows/
 ├── cliff.toml
 ├── docs/
-│   └── specs.md
+│   ├── specs.md
+│   └── design.md
 ├── CHANGELOG.md
 ├── LICENSE-MIT
 ├── LICENSE-APACHE
@@ -412,6 +417,8 @@ These points were set without an explicit decision and can be changed:
 
 - Single instance: a second launch opens the panel of the running instance.
 - Tasks added offline appear in a Pending section at the top of the Today tab.
+- Empty Upcoming days keep their header with "Nothing due"; an empty Today tab offers to open the Upcoming tab.
+- The inline editor has Cancel and Save buttons besides the keyboard shortcuts.
 - The Overdue section is ordered by due date before Todoist's order.
 - The hotkey overlay closes on focus loss, like the panel.
 - Keyboard: in the hotkey overlay, `Tab` and arrows navigate, `Space` completes, `Enter` opens the editor; in the editor, `Ctrl+Enter` saves from the description, since `Enter` there inserts a line break.
