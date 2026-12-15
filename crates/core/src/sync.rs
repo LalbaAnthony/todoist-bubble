@@ -31,6 +31,25 @@ pub async fn read_sync(
     now: DateTime<Utc>,
 ) -> Result<ApplySummary, SyncError> {
     let token = store.sync_token()?.unwrap_or_else(SyncToken::full);
+    sync_from(store, client, token, now).await
+}
+
+/// Runs a full sync whatever the stored token, as after a sign-in, and applies the response: the
+/// cache then holds the account of `client` only.
+pub async fn full_sync(
+    store: &mut Store,
+    client: &Client,
+    now: DateTime<Utc>,
+) -> Result<ApplySummary, SyncError> {
+    sync_from(store, client, SyncToken::full(), now).await
+}
+
+async fn sync_from(
+    store: &mut Store,
+    client: &Client,
+    token: SyncToken,
+    now: DateTime<Utc>,
+) -> Result<ApplySummary, SyncError> {
     let request = SyncRequest::read(token, READ_RESOURCES.to_vec());
     let response = client.sync(&request).await?;
     Ok(store.apply_sync(&response, now)?)
