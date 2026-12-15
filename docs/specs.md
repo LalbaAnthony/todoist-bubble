@@ -91,9 +91,9 @@ Only one instance runs at a time: launching the application again opens the pane
 - Today tab: an Overdue section, then a Today section. Upcoming tab: one section per day, from tomorrow to 7 days ahead.
 - "Today" is computed in the timezone of the Todoist account (`user.tz_info.timezone`), as in the Todoist apps.
 - Tasks shown and counted: open tasks whose `responsible_uid` is empty or equal to the user's id. Tasks assigned to someone else are hidden.
-- Order: Todoist's order: tasks with a `day_order` first, by that order, then tasks without one (`-1`); ties by project, in the sidebar order with the Inbox first, then by position in the project (`child_order` along the parent chain, a subtask right after its parent). The Overdue section is ordered by due day first.
+- Order: Todoist's order: tasks with a `day_order` first, by that order, then tasks without one (a negative `day_order`, `-1` in practice); ties by project, in the sidebar order with the Inbox first, then by position in the project (`child_order` along the parent chain, a subtask right after its parent). The Overdue section is ordered by due day first.
 - Overdue holds the tasks due on previous days: a task due earlier today stays in the Today section until midnight.
-- Subtasks are flat rows with a small `↳ parent title` hint.
+- Subtasks are flat rows with a small `↳ parent title` hint, left out when the parent is not in the cache.
 - A row shows: a checkbox colored by priority, the title on one line, and a meta line with the due time, a recurring mark, the project name and the labels. A row with queued changes shows a pending-sync mark.
 - Tasks added offline by quick-add, not yet parsed by Todoist, appear in a Pending section at the top of the Today tab, with their raw text.
 - An Upcoming day with no task keeps its header and shows "Nothing due". An empty Today tab shows "Nothing left for today." with a button that opens the Upcoming tab.
