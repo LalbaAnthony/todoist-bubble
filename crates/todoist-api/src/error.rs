@@ -56,8 +56,8 @@ pub enum Error {
     #[error("Todoist answered HTTP {status}{}", api_error.as_ref().map(|err| format!(": {err}")).unwrap_or_default())]
     Http {
         status: u16,
-        /// The error body, when it is Todoist's JSON error object.
-        api_error: Option<ApiError>,
+        /// The error body, when it is Todoist's JSON error object. Boxed to keep `Error` small.
+        api_error: Option<Box<ApiError>>,
         retry_after: Option<Duration>,
     },
     /// A successful response that does not match the model: the whole response is rejected.

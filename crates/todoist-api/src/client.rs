@@ -119,10 +119,10 @@ impl Client {
         let body = response.bytes().await.map_err(Error::from_reqwest)?;
 
         if !status.is_success() {
-            let api_error = serde_json::from_slice::<ApiError>(&body).ok();
+            let api_error = serde_json::from_slice::<ApiError>(&body).ok().map(Box::new);
             let retry_after = api_error
                 .as_ref()
-                .and_then(ApiError::retry_after)
+                .and_then(|error| error.retry_after())
                 .or(retry_after_header);
             return Err(Error::Http {
                 status: status.as_u16(),
