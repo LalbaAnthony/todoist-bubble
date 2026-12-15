@@ -12,8 +12,11 @@ publish = false
 [workspace.dependencies]
 chrono = { version = "0.4.46", default-features = false, features = ["std", "serde"] }
 chrono-tz = "0.10.4"
-# X11 only on Linux (docs/specs.md, section 3): no wayland feature. The renderer is picked by the app's features.
-eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "x11"] }
+directories = "6.0.0"
+# X11 only on Linux (docs/specs.md, section 3): no wayland feature. The renderer is picked by the app's features. links opens hyperlinks in the browser.
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "x11"] }
+# keyring 4 asks applications to depend on keyring-core and the stores they use (docs/specs.md, section 6.3).
+keyring-core = "1.1.0"
 # rustls with aws-lc-rs and the OS certificate verifier; system-proxy adds the Windows proxy settings to the proxy variables (docs/specs.md, section 5.1).
 reqwest = { version = "0.13.5", default-features = false, features = ["default-tls", "form", "gzip", "http2", "json", "system-proxy"] }
 # rusqlite_migration 2.9 supports rusqlite 0.43 only.
@@ -25,6 +28,11 @@ thiserror = "2.0.21"
 tokio = "1.54.2"
 toml = "1.2.3"
 tracing = "0.1.45"
+tracing-appender = "0.2.6"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["ansi", "chrono", "fmt", "std", "tracing-log"] }
 url = "2.5.9"
 uuid = { version = "1.29.3", features = ["serde"] }
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
 wiremock = "0.6.5"
+# The Secret Service through zbus, on the tokio runtime, with pure-Rust crypto: no libdbus or libssl.
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-tokio-crypto-rust"] }

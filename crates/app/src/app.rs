@@ -1,4 +1,5 @@
-//! The spike: a bubble as the root viewport and a panel as an immediate viewport.
+//! The spike: a bubble as the root viewport and a panel as an immediate viewport. Lot 4a shows it
+//! as the placeholder UI once signed in.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -74,6 +75,8 @@ pub struct SpikeApp {
     frame_cpu: VecDeque<f32>,
     report_status: String,
     smoke: Option<SmokeRun>,
+    /// A second launch asked for the panel: it opens at the next bubble frame.
+    panel_requested: bool,
 }
 
 /// `--smoke`: opens the panel, closes it, saves the report and quits, without any input.
@@ -119,12 +122,18 @@ impl SpikeApp {
                 panel_requested: false,
                 panel_closed: false,
             }),
+            panel_requested: false,
         };
         if let Err(err) = &app.platform {
             let message = format!("platform layer unavailable: {err}");
             app.log(message);
         }
         app
+    }
+
+    /// Opens the panel at the next bubble frame, as a bubble click would.
+    pub fn request_panel(&mut self) {
+        self.panel_requested = true;
     }
 
     fn log(&mut self, message: impl Into<String>) {
@@ -266,6 +275,10 @@ impl SpikeApp {
         self.handle_bubble_pointer(&ctx, ui, disc_local, disc_phys, window_origin, ppp, pointer);
         self.update_bubble_passthrough(&ctx, disc_phys, pointer);
         self.run_smoke_steps(&ctx, disc_phys, ppp);
+        if std::mem::take(&mut self.panel_requested) && self.panel.is_none() {
+            self.log("panel requested by a second launch");
+            self.open_panel(disc_phys, ppp);
+        }
 
         if self.panel.is_some() {
             self.show_panel(&ctx, pointer);

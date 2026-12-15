@@ -100,6 +100,20 @@ impl Platform {
             if self.fixed_windows.borrow().contains(&window) {
                 continue;
             }
+            match self.title(window) {
+                Ok(title) if title == super::KEEPS_TASKBAR_TITLE => {
+                    self.fixed_windows.borrow_mut().insert(window);
+                    lines.push(format!(
+                        "window {window:#x} \"{title}\" keeps its taskbar entry"
+                    ));
+                    continue;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    lines.push(format!("reading the title of {window:#x} failed: {err}"));
+                    continue;
+                }
+            }
             match self.skip_taskbar(window) {
                 Ok(()) => {
                     self.fixed_windows.borrow_mut().insert(window);
@@ -163,10 +177,7 @@ impl Platform {
         self.own_window_ids()?
             .into_iter()
             .map(|window| {
-                let title = String::from_utf8_lossy(
-                    &self.property(window, self.atom("_NET_WM_NAME")?)?.value,
-                )
-                .into_owned();
+                let title = self.title(window)?;
                 let states = self.atom_names(&self.property32(window, net_wm_state)?);
                 let types = self.atom_names(&self.property32(window, net_wm_window_type)?);
                 let attributes = self
@@ -203,6 +214,13 @@ impl Platform {
             }
         }
         Ok(own)
+    }
+
+    fn title(&self, window: Window) -> Result<String, String> {
+        Ok(
+            String::from_utf8_lossy(&self.property(window, self.atom("_NET_WM_NAME")?)?.value)
+                .into_owned(),
+        )
     }
 
     fn skip_taskbar(&self, window: Window) -> Result<(), String> {

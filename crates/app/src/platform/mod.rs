@@ -13,6 +13,10 @@ mod windows;
 #[cfg(windows)]
 use windows as imp;
 
+/// Title of the windows that keep their taskbar entry, such as the first-run window: on X11 the
+/// fix-up asks the window manager to skip the taskbar for every other window of the process.
+pub const KEEPS_TASKBAR_TITLE: &str = "Bubble for Todoist";
+
 /// The mouse pointer anywhere on the desktop, in physical pixels.
 #[derive(Clone, Copy, Debug)]
 pub struct GlobalPointer {

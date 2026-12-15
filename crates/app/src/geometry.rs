@@ -122,6 +122,13 @@ pub fn panel_origin(
     (left, top)
 }
 
+/// Origin of a window of `size` centered in the work area, kept inside it when larger.
+pub fn centered_origin(work_area: PhysRect, size: (i32, i32)) -> (i32, i32) {
+    let left = work_area.left + (work_area.width() - size.0) / 2;
+    let top = work_area.top + (work_area.height() - size.1) / 2;
+    (left.max(work_area.left), top.max(work_area.top))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,6 +181,18 @@ mod tests {
     fn panel_stays_inside_the_work_area() {
         let disc = PhysRect::from_origin_size(1868, 900, 52, 52);
         assert_eq!(panel_origin(WORK, disc, 380, 560, 8), (1480, 480));
+    }
+
+    #[test]
+    fn centers_a_window_in_the_work_area() {
+        assert_eq!(centered_origin(WORK, (500, 340)), (710, 350));
+        let second = PhysRect::from_origin_size(-1920, 100, 1920, 1200);
+        assert_eq!(centered_origin(second, (500, 340)), (-1210, 530));
+    }
+
+    #[test]
+    fn a_window_larger_than_the_work_area_starts_at_its_corner() {
+        assert_eq!(centered_origin(WORK, (2000, 1200)), (0, 0));
     }
 
     #[test]

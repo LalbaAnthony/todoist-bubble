@@ -1,4 +1,5 @@
-//! The few design tokens the spike needs, light theme only, copied from docs/design.md.
+//! The few design tokens the spike and the dialog window need, light theme only, copied from
+//! docs/design.md until the theme of lot 4b.
 
 use eframe::egui::{Color32, Shadow};
 
@@ -36,3 +37,10 @@ const fn shadow(offset_y: i8, blur: u8, alpha: f32) -> Shadow {
         color: Color32::from_rgba_unmultiplied_const(31, 29, 27, (alpha * 255.0) as u8),
     }
 }
+
+/// Width of the dialog window's visible frame, in points.
+pub const DIALOG_WIDTH: f32 = 420.0;
+/// `space_10`: the first-run window padding.
+pub const DIALOG_PADDING: f32 = 24.0;
+/// Transparent margin around the dialog window, wide enough for `shadow_window`.
+pub const DIALOG_MARGIN: f32 = PANEL_MARGIN;
