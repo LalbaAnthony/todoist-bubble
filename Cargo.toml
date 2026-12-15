@@ -10,5 +10,16 @@ repository = "https://github.com/LalbaAnthony/todoist-bubble"
 publish = false
 
 [workspace.dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["std", "serde"] }
+chrono-tz = "0.10.4"
 # X11 only on Linux (docs/specs.md, section 3): no wayland feature. The renderer is picked by the app's features.
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "x11"] }
+# rustls with aws-lc-rs and the OS certificate verifier; system-proxy adds the Windows proxy settings to the proxy variables (docs/specs.md, section 5.1).
+reqwest = { version = "0.13.5", default-features = false, features = ["default-tls", "form", "gzip", "http2", "json", "system-proxy"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tokio = "1.54.2"
+url = "2.5.9"
+uuid = { version = "1.29.3", features = ["serde"] }
+wiremock = "0.6.5"

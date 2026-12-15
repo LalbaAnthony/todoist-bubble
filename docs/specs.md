@@ -149,7 +149,7 @@ A regular, decorated window, opened from the tray menu, the bubble menu and a se
 - With no token in the keyring, a first-run window asks for the personal API token, with a link to the Todoist integrations settings page (`https://app.todoist.com/app/settings/integrations`).
 - The token is checked by a full sync. When it succeeds, the token is stored in the keyring and the bubble appears.
 - When no keyring is available (Linux without Secret Service), a window explains the requirement and the application exits.
-- When Todoist answers 401 or 403 later on, sync and replay pause, the queue is kept, the bubble shows the error mark, and the panel footer offers to replace the token.
+- When Todoist answers HTTP 401 later on, sync and replay pause, the queue is kept, the bubble shows the error mark, and the panel footer offers to replace the token. An HTTP 403 refuses one change only and is handled as a permanent error (5.4).
 
 ### 4.12 Sync status and failed changes
 
@@ -168,7 +168,8 @@ A regular, decorated window, opened from the tray menu, the bubble menu and a se
 
 - Todoist API v1, base URL `https://api.todoist.com/api/v1`. The former REST v2 and Sync v9 APIs are shut down.
 - Authentication by personal API token, header `Authorization: Bearer <token>`.
-- HTTPS through rustls with the OS certificate store, so that corporate proxies with a private CA work. Standard proxy environment variables are honored.
+- HTTPS through rustls with the OS certificate verifier (`rustls-platform-verifier`), so that corporate proxies with a private CA work. The standard proxy environment variables are honored, then, on Windows, the system proxy settings.
+- Timeouts: 5 s to connect, 30 s for the whole request. Responses are gzip-compressed. Requests carry `User-Agent: todoist-bubble/<version>`.
 
 ### 5.2 Reading
 
@@ -176,6 +177,8 @@ A regular, decorated window, opened from the tray menu, the bubble menu and a se
 - First sync with `sync_token` `*` (full sync), then incremental syncs with the last `sync_token`.
 - Triggers: application start, opening the panel or the hotkey overlay, every 60 s in the background, and right after a replay.
 - The badge and the lists are read from the local cache only.
+- Tasks, projects and labels are kept with the full JSON Todoist sent. The `user` object is not, since it contains the API token.
+- A response with an object that does not match the expected model (a missing field, another type, an unknown timezone) fails the whole sync as a permanent error: the cache is left unchanged.
 
 ### 5.3 Writing
 
@@ -200,9 +203,9 @@ Every change goes through the local queue, online or offline; online, the queue 
 - Replay keeps the order of the queue. Consecutive Sync commands are sent in batches of up to 100. A quick-add flushes the pending batch first; when it returns, the real task id replaces the local id in every later operation of the queue.
 - Conflicts, field level, local wins: an `item_update` carries only the fields changed locally, which overwrite the remote values; other fields keep their remote values. For labels, the whole list is the field.
 - Error classes:
-  - Transient (network error, timeout, HTTP 5xx, HTTP 429): retry with exponential backoff from 5 s to 5 min, honoring `retry_after` when given.
-  - Authentication (HTTP 401, 403): pause the queue, see 4.11.
-  - Permanent (other HTTP 4xx, a `sync_status` error with a 4xx `http_code`): move the operation to the failed changes list. Later operations that depend on it (same task) move with it.
+  - Transient (network error, timeout, HTTP 5xx, HTTP 429, a `sync_status` error with an `http_code` of 429 or 5xx): retry with exponential backoff from 5 s to 5 min, honoring `retry_after` when given.
+  - Authentication (HTTP 401): pause the queue, see 4.11.
+  - Permanent (HTTP 403 and the other 4xx, a `sync_status` error with another `http_code` or none, a response that does not match the expected model): move the operation to the failed changes list. Later operations that depend on it (same task) move with it.
 - Quick-add duplicate guard: the quick-add endpoint has no idempotency key. When a quick-add fails after the request was sent (timeout, connection reset), the next attempt first runs an incremental sync and looks for a task added by the user since 2 minutes before the attempt, whose content is contained in the raw text and which is not linked to another operation. If one is found, the operation is linked to it and not resent; otherwise it is resent.
 
 ### 5.5 Rate limits
@@ -234,7 +237,7 @@ All crates use edition 2024 and `publish = false`. The Rust version is pinned in
 | ------------------- | ------------------------------------------------------------------- |
 | GUI                 | `eframe`, `egui`, `egui_extras` (date picker)                       |
 | Icons               | `egui-phosphor` (Phosphor, regular weight)                          |
-| HTTP                | `reqwest` with rustls and native roots                              |
+| HTTP                | `reqwest` with rustls and the OS certificate verifier               |
 | Async runtime       | `tokio`                                                             |
 | Serialization       | `serde`, `serde_json`, `toml`                                       |
 | Local store         | `rusqlite` with the `bundled` feature                               |
@@ -409,7 +412,7 @@ License: MIT OR Apache-2.0.
 - The eframe renderer (glow or wgpu) is chosen in the first implementation spike by checking transparent, always-on-top, borderless windows on both targets.
 - The quick-add duplicate guard can link the wrong task if the same text was added elsewhere in the same 2-minute window.
 - Label edits replace the whole list: a label change made elsewhere on the same task while a local label edit was queued is lost.
-- Mocked tests cannot detect a change in the Todoist API.
+- Mocked tests cannot detect a change in the Todoist API. A response that no longer matches the expected model stops sync until the application is updated.
 - Linux binaries need glibc 2.36 or later: Ubuntu 22.04 is not supported.
 - Unsigned Windows binaries trigger SmartScreen warnings.
 - The name "Bubble for Todoist" and the README note avoid presenting the application as a Doist product; no Todoist logo is used.

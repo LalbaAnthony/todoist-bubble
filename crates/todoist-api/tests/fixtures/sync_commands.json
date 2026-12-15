@@ -1,0 +1,21 @@
+{
+  "sync_token": "cdTUEvJoChiaMysD7vJ14UnhN-FRdP-IS3aisOUpl3aGlIQA9qosBgvMmhbn",
+  "sync_status": {
+    "aca17834-da6f-4605-bde0-bd10be228878": "ok",
+    "318d16a7-0c88-46e0-9eb5-cde6c72477c8": {
+      "error_tag": "INVALID_ARGUMENT_VALUE",
+      "error_code": 20,
+      "error": "Invalid argument value",
+      "http_code": 400,
+      "error_extra": {
+        "argument": "project_id",
+        "explanation": "project_id is not a project of the user"
+      }
+    },
+    "c5888360-96b1-46be-aaac-b49b1135feab": {
+      "error_code": 15,
+      "error": "Invalid temporary id"
+    }
+  },
+  "temp_id_mapping": {}
+}

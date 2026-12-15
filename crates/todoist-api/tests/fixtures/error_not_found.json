@@ -1,0 +1,10 @@
+{
+  "error": "Task not found",
+  "error_code": 478,
+  "error_extra": {
+    "event_id": "<hash>",
+    "retry_after": 3
+  },
+  "error_tag": "NOT_FOUND",
+  "http_code": 404
+}

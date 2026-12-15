@@ -1,0 +1,10 @@
+{
+  "error_tag": "UNAUTHORIZED",
+  "error_code": 477,
+  "error": "Unauthorized",
+  "http_code": 401,
+  "error_extra": {
+    "retry_after": 3,
+    "event_id": "<hash>"
+  }
+}
