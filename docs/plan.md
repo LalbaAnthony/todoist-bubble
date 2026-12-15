@@ -95,10 +95,10 @@ Done when: the tests pass in Docker and CI.
 
 Goal: the cache and every query the UI reads.
 
-- [ ] SQLite schema and migrations: `sync_state`, `user`, `items`, `projects`, `labels`, `kv`.
-- [ ] Read sync: full then incremental, deleted and closed tasks removed.
-- [ ] Queries: Today (overdue, today) in the Todoist account's timezone, Upcoming for the next 7 days by day, badge count, assignee filter, Todoist order, parent hints.
-- [ ] Tests on in-memory SQLite, including timezone and day-boundary cases.
+- [x] SQLite schema and migrations: `sync_state`, `user`, `items`, `projects`, `labels`, `kv`.
+- [x] Read sync: full then incremental, deleted and closed tasks removed.
+- [x] Queries: Today (overdue, today) in the Todoist account's timezone, Upcoming for the next 7 days by day, badge count, assignee filter, Todoist order, parent hints.
+- [x] Tests on in-memory SQLite, including timezone and day-boundary cases.
 
 Done when: the tests pass in Docker and CI.
 
