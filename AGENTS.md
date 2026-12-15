@@ -28,7 +28,7 @@ Rust is not installed on the host: every command runs in Docker. A one-off comma
 
 - Every decision not settled in `docs/specs.md` belongs to the project owner: ask before implementing, with the options and their tradeoffs. The points under "Defaults to confirm" in `docs/specs.md` stay open until the owner confirms them.
 - A change that alters a decision in `docs/specs.md` updates the spec in the same change.
-- Work follows the lots of `docs/plan.md`: one branch per lot, named in the plan, created from `main`; no pull request, the owner merges finished lots into `main` locally. Tick the lot's tasks in `docs/plan.md` as they are done.
+- Work follows the lots of `docs/plan.md`: one branch per lot, named in the plan, created from `develop`; no pull request, finished lots are merged into `develop` locally. `main` only receives releases. Tick the lot's tasks in `docs/plan.md` as they are done.
 - Commit messages follow Conventional Commits: the changelog is generated from them by git-cliff (see `docs/specs.md`, section 8).
 
 ## Anti-patterns

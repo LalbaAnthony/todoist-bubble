@@ -21,9 +21,10 @@ Version 0.1 of the plan, written on 2026-12-15 with the project owner. It splits
 
 ## Workflow
 
-- Each lot has its own branch, created from an up-to-date `main` when the lot starts.
+- `develop` is the integration branch; `main` only receives releases.
+- Each lot has its own branch, created from an up-to-date `develop` when the lot starts.
 - Commits are atomic and follow Conventional Commits. They are made when the owner asks, and the lot branch is pushed after each commit.
-- There is no pull request: the owner merges the finished lot into `main` locally and pushes `main`.
+- There is no pull request: the finished lot is merged into `develop` locally, `develop` is pushed and the lot branch is deleted.
 - A lot is done when the Docker dev loop and CI are green (format, clippy for both targets, tests), the docs it makes stale are updated, and, for lots marked "Linux check", the owner has run it on their Linux machine.
 - From lot 0, CI keeps the Windows and Linux release binaries of each push as workflow artifacts: the Linux checks use them. Until lot 10, they are built with the dev image. The Linux binary loses its executable bit in the artifact zip: run `chmod +x todoist-bubble` after downloading it.
 - The code of lot 1 is never merged. Its findings land in the docs through a separate `docs/window-spike-findings` branch, which is merged.
