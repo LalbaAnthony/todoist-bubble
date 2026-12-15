@@ -41,6 +41,26 @@ impl Priority {
             Self::P4 => 1,
         }
     }
+
+    /// The number shown in the UI: 1 for `p1`.
+    pub fn from_ui(value: u64) -> Option<Self> {
+        match value {
+            1 => Some(Self::P1),
+            2 => Some(Self::P2),
+            3 => Some(Self::P3),
+            4 => Some(Self::P4),
+            _ => None,
+        }
+    }
+
+    pub fn to_ui(self) -> u8 {
+        match self {
+            Self::P1 => 1,
+            Self::P2 => 2,
+            Self::P3 => 3,
+            Self::P4 => 4,
+        }
+    }
 }
 
 impl fmt::Display for Priority {
@@ -174,6 +194,20 @@ mod tests {
         }
         assert_eq!(Priority::from_api(0), None);
         assert_eq!(Priority::from_api(5), None);
+    }
+
+    #[test]
+    fn priority_ui_number_matches_its_name() {
+        assert_eq!(Priority::P1.to_ui(), 1);
+        assert_eq!(Priority::P4.to_ui(), 4);
+        for priority in [Priority::P1, Priority::P2, Priority::P3, Priority::P4] {
+            assert_eq!(
+                Priority::from_ui(u64::from(priority.to_ui())),
+                Some(priority)
+            );
+        }
+        assert_eq!(Priority::from_ui(0), None);
+        assert_eq!(Priority::from_ui(5), None);
     }
 
     #[test]
