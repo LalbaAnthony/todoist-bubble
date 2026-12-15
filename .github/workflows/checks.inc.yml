@@ -1,0 +1,52 @@
+name: Checks
+
+# Format, clippy for both targets and tests, run in the dev toolchain image (docs/specs.md, section 8).
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Format, clippy, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build the dev image
+        id: image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.dev
+          tags: todoist-bubble-dev:ci
+          load: true
+          cache-from: type=gha,scope=dev
+          cache-to: type=gha,scope=dev,mode=max
+
+      # Every check runs even when an earlier one fails, so a run reports all of them.
+      - name: Format
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: docker run --rm todoist-bubble-dev:ci cargo fmt --all --check
+
+      - name: Clippy, Linux
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: >-
+          docker run --rm -v "$RUNNER_TEMP/target:/app/target" todoist-bubble-dev:ci
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Clippy, Windows
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: >-
+          docker run --rm -v "$RUNNER_TEMP/target:/app/target" todoist-bubble-dev:ci
+          cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+
+      - name: Tests
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: >-
+          docker run --rm -v "$RUNNER_TEMP/target:/app/target" todoist-bubble-dev:ci
+          cargo test --locked --workspace
