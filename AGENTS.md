@@ -42,7 +42,7 @@ Rust is not installed on the host: every command runs in Docker. A one-off comma
 ## Gotchas
 
 - Linux support is X11 only (XWayland on Wayland sessions), and the application refuses to start without a Secret Service keyring.
-- Todoist API priority is inverted: UI `p1` is API `4`.
+- Todoist API priority is inverted: UI `p1` is API `4`. The cache stores the UI number (`items.priority` 1 is `p1`).
 - The Sync API `user` object carries the API token in its `token` field: never store or log its raw JSON.
 - "Today" is computed in the Todoist account's timezone (`user.tz_info.timezone`), not the OS timezone.
 - From Git Bash on Windows, prefix Docker commands that name container paths with `MSYS_NO_PATHCONV=1`: otherwise `/app/...` is rewritten into a Windows path.

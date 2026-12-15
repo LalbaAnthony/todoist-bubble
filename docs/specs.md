@@ -91,7 +91,8 @@ Only one instance runs at a time: launching the application again opens the pane
 - Today tab: an Overdue section, then a Today section. Upcoming tab: one section per day, from tomorrow to 7 days ahead.
 - "Today" is computed in the timezone of the Todoist account (`user.tz_info.timezone`), as in the Todoist apps.
 - Tasks shown and counted: open tasks whose `responsible_uid` is empty or equal to the user's id. Tasks assigned to someone else are hidden.
-- Order: Todoist's order, `day_order` then `child_order`. The Overdue section is ordered by due date first.
+- Order: Todoist's order: tasks with a `day_order` first, by that order, then tasks without one (`-1`); ties by project, in the sidebar order with the Inbox first, then by position in the project (`child_order` along the parent chain, a subtask right after its parent). The Overdue section is ordered by due day first.
+- Overdue holds the tasks due on previous days: a task due earlier today stays in the Today section until midnight.
 - Subtasks are flat rows with a small `↳ parent title` hint.
 - A row shows: a checkbox colored by priority, the title on one line, and a meta line with the due time, a recurring mark, the project name and the labels. A row with queued changes shows a pending-sync mark.
 - Tasks added offline by quick-add, not yet parsed by Todoist, appear in a Pending section at the top of the Today tab, with their raw text.
@@ -240,7 +241,7 @@ All crates use edition 2024 and `publish = false`. The Rust version is pinned in
 | HTTP                | `reqwest` with rustls and the OS certificate verifier               |
 | Async runtime       | `tokio`                                                             |
 | Serialization       | `serde`, `serde_json`, `toml`                                       |
-| Local store         | `rusqlite` with the `bundled` feature                               |
+| Local store         | `rusqlite` with the `bundled` feature, `rusqlite_migration`         |
 | Dates and timezones | `chrono`, `chrono-tz`                                               |
 | Ids                 | `uuid`                                                              |
 | Errors              | `thiserror` in libraries, `anyhow` in the binary                    |
@@ -258,17 +259,21 @@ All crates use edition 2024 and `publish = false`. The Rust version is pinned in
 
 ### 6.4 Local store
 
-One SQLite database in WAL mode, schema migrations applied at startup.
+One SQLite database in WAL mode. Schema migrations, written with `rusqlite_migration`, are applied at startup. There are no foreign keys: Todoist keeps the data consistent. Booleans are 0 or 1, times are RFC 3339 text in UTC.
 
-| Table                | Content                                                                                                                                                     |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sync_state`         | `sync_token`, time of the last full and incremental sync                                                                                                    |
-| `user`               | id, timezone, language                                                                                                                                      |
-| `items`              | synced tasks, with the fields used by the UI and the raw JSON                                                                                               |
-| `projects`, `labels` | synced projects and labels                                                                                                                                  |
-| `operations`         | queued and failed changes: id, `uuid`, kind, payload, local task id, state (`queued`, `in_flight`, `uncertain`, `failed`), attempts, last error, timestamps |
-| `id_map`             | local task id to Todoist id                                                                                                                                 |
-| `kv`                 | UI state: bubble position, window sizes                                                                                                                     |
+| Table        | Content                                                                                                                                                                                                                                                                                                                                      |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sync_state` | one row: `sync_token`, time of the last full and incremental sync                                                                                                                                                                                                                                                                            |
+| `user`       | one row: id, timezone, language, Inbox project id                                                                                                                                                                                                                                                                                            |
+| `items`      | open tasks: id, project, parent, content, description, priority (UI number: 1 is `p1`), labels (JSON list of names), `child_order`, `day_order`, assignee, creator, creation time, due date and timezone as Todoist sends them, due string, language and recurrence flag, `due_day` (the due day in the account timezone, indexed), raw JSON |
+| `projects`   | id, name, parent, `child_order`, archived and Inbox flags, raw JSON                                                                                                                                                                                                                                                                          |
+| `labels`     | personal labels: id, name, `item_order`, raw JSON                                                                                                                                                                                                                                                                                            |
+| `operations` | queued and failed changes: id, `uuid`, kind, payload, local task id, state (`queued`, `in_flight`, `uncertain`, `failed`), attempts, last error, timestamps                                                                                                                                                                                  |
+| `id_map`     | local task id to Todoist id                                                                                                                                                                                                                                                                                                                  |
+| `kv`         | UI state: bubble position, window sizes                                                                                                                                                                                                                                                                                                      |
+
+- A sync removes closed and deleted tasks, deleted projects and deleted labels; archived projects stay, for their names.
+- `due_day` is computed at sync time and computed again for every task when the account timezone changes.
 
 ### 6.5 Files
 

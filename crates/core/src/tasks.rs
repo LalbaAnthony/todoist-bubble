@@ -1,0 +1,53 @@
+//! What the task lists show (docs/specs.md, section 4.5).
+
+use chrono::{NaiveDate, NaiveTime};
+use todoist_api::{DueDate, Priority, ProjectId, TaskId, UserId};
+
+/// The Upcoming tab covers the days from tomorrow to this many days ahead.
+pub const UPCOMING_DAYS: u32 = 7;
+
+/// One row of a list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskRow {
+    pub id: TaskId,
+    pub content: String,
+    pub description: String,
+    pub priority: Priority,
+    pub due: Option<TaskDue>,
+    pub project_id: ProjectId,
+    /// `None` when the project is not in the cache.
+    pub project_name: Option<String>,
+    pub labels: Vec<String>,
+    pub parent_id: Option<TaskId>,
+    /// The parent's title, for the `↳ parent` hint; `None` when the parent is not in the cache.
+    pub parent_content: Option<String>,
+    pub responsible_uid: Option<UserId>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskDue {
+    pub date: DueDate,
+    /// The day in the account timezone.
+    pub day: NaiveDate,
+    /// The time in the account timezone; `None` for a full-day date.
+    pub time: Option<NaiveTime>,
+    pub is_recurring: bool,
+    /// The due date as the user typed it.
+    pub string: String,
+    pub lang: String,
+}
+
+/// The Today tab. A task due earlier today stays in `today`: only previous days are overdue.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TodayView {
+    /// Oldest day first, then in Todoist's order.
+    pub overdue: Vec<TaskRow>,
+    pub today: Vec<TaskRow>,
+}
+
+/// One day of the Upcoming tab; `tasks` is empty on a day with nothing due.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UpcomingDay {
+    pub day: NaiveDate,
+    pub tasks: Vec<TaskRow>,
+}
