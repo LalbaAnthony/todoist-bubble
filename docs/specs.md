@@ -1,0 +1,426 @@
+# Bubble for Todoist: specifications
+
+Version 0.1 of the specification, written on 2026-12-15. It covers v1 of the application. Every decision below was made with the project owner; the section "Defaults to confirm" lists the few points set without an explicit decision.
+
+## 1. Overview
+
+Bubble for Todoist is a small desktop overlay for Todoist, written in Rust. It shows a floating bubble with a count of due tasks, a compact panel with the Today and Upcoming lists, a tray icon and a global hotkey that opens a quick-add overlay from any application. It works offline: changes are queued and replayed when the connection returns.
+
+The application is unofficial and not affiliated with Doist. The README states this, and no Todoist logo or brand asset is used. The repository, crate and binary names stay `todoist-bubble`; the user-facing name is "Bubble for Todoist".
+
+## 2. Scope
+
+### 2.1 In v1
+
+- Quick-add with Todoist's quick-add syntax (dates, `#project`, `@label`, `p1`–`p4`), parsed by Todoist.
+- Today list (overdue and due today) and Upcoming list (the next 7 days).
+- Completing a task, without undo.
+- Editing a task: title, description, due date, priority, project, labels.
+- Floating bubble, tray icon, global hotkey overlay.
+- Full offline mode: local cache, queue of changes, replay on reconnection.
+- Settings window, English and French UI, light and dark themes following the OS.
+
+### 2.2 Out of v1
+
+- Browsing projects, labels and saved filters.
+- Desktop notifications and reminders.
+- Undo of a completion.
+- Deleting, reordering or creating subtasks; comments, attachments, sections display, assignment.
+- Creating projects or labels.
+- OAuth2 sign-in.
+- macOS, native Wayland, arm64.
+- Code signing and update checks.
+- Tests against the live Todoist API.
+
+## 3. Platforms and compatibility
+
+| Item | Support |
+| --- | --- |
+| Windows | Windows 10 and 11, x86_64, target `x86_64-pc-windows-gnu` (mingw-w64) |
+| Linux | x86_64, target `x86_64-unknown-linux-gnu`, glibc 2.36 or later: Debian 12, Ubuntu 24.04 and later |
+| Linux display | X11 only. On Wayland sessions the application runs through XWayland |
+| Linux keyring | A running Secret Service provider (gnome-keyring, KWallet) is required |
+| Linux tray | A StatusNotifierItem host. GNOME needs the AppIndicator extension; without one, the tray icon is absent and the bubble and hotkey still work |
+| Architectures | x86_64 only |
+
+## 4. User experience
+
+### 4.1 Entry points
+
+The application has three entry points, all active at the same time:
+
+- The floating bubble, which opens the panel.
+- The tray icon, which opens the panel on left click and the menu on right click, on Windows and Linux alike.
+- The global hotkey, default `Ctrl+Alt+Space`, which opens the hotkey overlay.
+
+Only one instance runs at a time: launching the application again opens the panel of the running instance and exits.
+
+### 4.2 Floating bubble
+
+- A round, borderless, transparent, always-on-top window with no taskbar entry, showing the application icon.
+- Badge: the number of open tasks due today or overdue, counting only tasks assigned to the user or unassigned. Shown as `99+` above 99, hidden at 0.
+- Status marks: a grey dot while offline, an orange dot while failed changes exist.
+- Size: setting S, M or L (40, 52, 64 px, scaled by the OS display scaling), default M.
+- Left click opens the panel, a second click closes it. A press followed by a move of more than 4 px is a drag.
+- Dragging moves the bubble; on release it snaps to the nearest left or right edge of the monitor's work area, keeping its vertical position.
+- The position is remembered as a monitor and an offset. If that monitor is gone at startup, the bubble goes to the bottom-right corner of the primary monitor.
+- Right click opens the same menu as the tray icon.
+- Hidden while the foreground window covers the whole monitor the bubble is on (fullscreen game, video, presentation), shown again afterward. The tray and the hotkey keep working.
+- "Show bubble" toggle in the tray menu and in the settings, on by default. When off, the application is reached through the tray and the hotkey.
+
+### 4.3 Panel
+
+- Borderless, always-on-top window.
+- Opened from the bubble, it is anchored next to the bubble, on the side facing the center of the screen, kept inside the monitor's work area. Opened from the tray, it is anchored to the tray corner of the work area.
+- Layout from top to bottom: quick-add input, tabs `Today | Upcoming`, the active list, a footer with the sync status and the failed changes entry.
+- Resizable from its edges; the size is remembered. Default 380×560 px, minimum 320×400 px.
+- Closes on focus loss, on `Esc`, or on a click on the bubble.
+
+### 4.4 Hotkey overlay
+
+- Opened by the global hotkey, centered on the monitor under the mouse cursor, with focus in the quick-add input.
+- Same content as the panel: quick-add input, tabs `Today | Upcoming`, list, footer. Keyboard navigation: `Tab` and arrow keys move between input, tabs and rows; `Space` completes the selected task; `Enter` on a row opens its editor.
+- `Enter` in the quick-add input adds the task and closes the overlay.
+- Resizable, size remembered. Default 560×480 px, minimum 480×320 px.
+- Closes on focus loss and on `Esc`.
+
+### 4.5 Task lists
+
+- Today tab: an Overdue section, then a Today section. Upcoming tab: one section per day, from tomorrow to 7 days ahead.
+- "Today" is computed in the timezone of the Todoist account (`user.tz_info.timezone`), as in the Todoist apps.
+- Tasks shown and counted: open tasks whose `responsible_uid` is empty or equal to the user's id. Tasks assigned to someone else are hidden.
+- Order: Todoist's order, `day_order` then `child_order`. The Overdue section is ordered by due date first.
+- Subtasks are flat rows with a small `↳ parent title` hint.
+- A row shows: a checkbox colored by priority, the title on one line, and a meta line with the due time, a recurring mark, the project name and the labels. A row with queued changes shows a pending-sync mark.
+- Tasks added offline by quick-add, not yet parsed by Todoist, appear in a Pending section at the top of the Today tab, with their raw text.
+
+### 4.6 Quick-add
+
+- One-line input at the top of the panel and of the hotkey overlay.
+- The text is sent unchanged to Todoist's quick-add endpoint, which parses dates, `#project`, `@label` and `p1`–`p4`. Without a `#project`, the task goes to the Inbox.
+- Offline, the task appears at once in the Pending section with its raw text, and is sent when the connection returns.
+
+### 4.7 Completing
+
+- Clicking the checkbox strikes the row through for about 1.5 s, then removes it. There is no undo.
+- A recurring task is hidden after completion until the next sync brings back its next occurrence, which appears in Upcoming when it falls within 7 days.
+- Offline, the completion is queued like any other change.
+
+### 4.8 Editing
+
+- Clicking a task expands its row in place into an editor: title, description, due date, priority, project, labels.
+- Due date: a text field sent to Todoist as natural language, in the language of the Todoist account, which handles recurring dates; and a calendar button with a date and time picker, which sets a fixed date. When the task is recurring, the picker shows a warning that a fixed date removes the recurrence.
+- Priority: `p1` to `p4`.
+- Project: a list of the synced projects.
+- Labels: picked among the existing labels; new labels cannot be created.
+- `Enter` in the title, `Ctrl+Enter` in the description, or a click outside saves; `Esc` cancels. Only the fields that changed are sent.
+- Offline, a natural-language due date is queued as raw text and shown as pending until Todoist parses it.
+
+### 4.9 Settings window
+
+A regular, decorated window, opened from the tray menu, the bubble menu and a gear icon in the panel footer. Saved to `settings.toml`.
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| API token | masked; Replace, Sign out | entered at first run |
+| Global hotkey | key recorder | `Ctrl+Alt+Space` |
+| Start with the OS | on, off | on |
+| Show bubble | on, off | on |
+| Bubble size | S, M, L | M |
+| Theme | System, Light, Dark | System |
+| Language | System, English, Français | System |
+| Log level | error, warn, info, debug, trace | info |
+
+- Sign out deletes the token from the keyring and clears the local cache and queue, after a confirmation that names the number of queued changes that would be lost.
+- When the hotkey cannot be registered (taken by another application), the settings window and the tray tooltip show it; the application keeps running.
+- The refresh interval is fixed at 60 s and is not a setting.
+
+### 4.10 Tray icon and menu
+
+- Left click opens the panel. Right click opens the menu: Open panel, Quick add (opens the hotkey overlay), Show bubble (check item), Settings, Open logs folder, Quit.
+- The tooltip shows the badge count and, when relevant, the offline state, the number of queued changes, or the authentication error.
+- The icon has offline and error variants.
+
+### 4.11 First run and authentication
+
+- With no token in the keyring, a first-run window asks for the personal API token, with a link to the Todoist integrations settings page (`https://app.todoist.com/app/settings/integrations`).
+- The token is checked by a full sync. When it succeeds, the token is stored in the keyring and the bubble appears.
+- When no keyring is available (Linux without Secret Service), a window explains the requirement and the application exits.
+- When Todoist answers 401 or 403 later on, sync and replay pause, the queue is kept, the bubble shows the error mark, and the panel footer offers to replace the token.
+
+### 4.12 Sync status and failed changes
+
+- The panel footer shows one of: `Synced at HH:MM`, `Offline, N changes queued`, `Syncing…`, `Authentication error`.
+- A change that Todoist refuses for good moves to the failed changes list, opened from the footer (`N failed changes`). Each entry shows the change, the error message, and the Retry and Discard actions. Nothing is dropped without the user's action.
+
+### 4.13 Theme and language
+
+- The theme follows the OS light or dark setting, with the override in the settings.
+- The UI is in English and French, chosen from the OS locale with the override in the settings; any other locale falls back to English. All strings live in Fluent catalogs.
+- Times are shown in 24-hour format in French and 12-hour format in English.
+
+## 5. Todoist integration
+
+### 5.1 API
+
+- Todoist API v1, base URL `https://api.todoist.com/api/v1`. The former REST v2 and Sync v9 APIs are shut down.
+- Authentication by personal API token, header `Authorization: Bearer <token>`.
+- HTTPS through rustls with the OS certificate store, so that corporate proxies with a private CA work. Standard proxy environment variables are honored.
+
+### 5.2 Reading
+
+- `POST /api/v1/sync` with `resource_types` `["items", "projects", "labels", "user"]`.
+- First sync with `sync_token` `*` (full sync), then incremental syncs with the last `sync_token`.
+- Triggers: application start, opening the panel or the hotkey overlay, every 60 s in the background, and right after a replay.
+- The badge and the lists are read from the local cache only.
+
+### 5.3 Writing
+
+Every change goes through the local queue, online or offline; online, the queue is drained at once. Mapping to the API:
+
+| Change | API call |
+| --- | --- |
+| Quick-add | `POST /api/v1/tasks/quick` with `text` |
+| Edit title, description, priority, labels, due | Sync command `item_update` with only the changed fields |
+| Due date as natural language | `item_update` with `due: {"string": "<text>", "lang": "<account language>"}` |
+| Due date from the picker | `item_update` with `due: {"date": "<date or datetime>"}` |
+| Change project | Sync command `item_move` with `project_id` |
+| Complete | Sync command `item_close` (archives a task, moves a recurring task to its next occurrence) |
+
+- Priority mapping: UI `p1` is API `4`, UI `p4` is API `1`.
+- `item_update` with `labels` replaces the whole list.
+
+### 5.4 Offline queue and replay
+
+- Each change is stored as an operation with a stable `uuid`, generated when the change is made and reused on every retry, so a Sync command is applied at most once (Todoist keeps successful uuids for at least 14 days).
+- The cache shows the effect of queued operations at once (optimistic update). After each sync, queued operations are reapplied over the fresh data.
+- Replay keeps the order of the queue. Consecutive Sync commands are sent in batches of up to 100. A quick-add flushes the pending batch first; when it returns, the real task id replaces the local id in every later operation of the queue.
+- Conflicts, field level, local wins: an `item_update` carries only the fields changed locally, which overwrite the remote values; other fields keep their remote values. For labels, the whole list is the field.
+- Error classes:
+  - Transient (network error, timeout, HTTP 5xx, HTTP 429): retry with exponential backoff from 5 s to 5 min, honoring `retry_after` when given.
+  - Authentication (HTTP 401, 403): pause the queue, see 4.11.
+  - Permanent (other HTTP 4xx, a `sync_status` error with a 4xx `http_code`): move the operation to the failed changes list. Later operations that depend on it (same task) move with it.
+- Quick-add duplicate guard: the quick-add endpoint has no idempotency key. When a quick-add fails after the request was sent (timeout, connection reset), the next attempt first runs an incremental sync and looks for a task added by the user since 2 minutes before the attempt, whose content is contained in the raw text and which is not linked to another operation. If one is found, the operation is linked to it and not resent; otherwise it is resent.
+
+### 5.5 Rate limits
+
+Todoist allows 100 full syncs and 1000 incremental syncs per user per 15 minutes; a batch of up to 100 commands counts as one request. The 60 s background sync uses 15 incremental syncs per 15 minutes. A full sync is only run at first launch, after sign-in, or when Todoist asks for one.
+
+## 6. Architecture
+
+### 6.1 Cargo workspace
+
+| Crate | Path | Kind | Role |
+| --- | --- | --- | --- |
+| `todoist-api` | `crates/todoist-api` | library | Typed client for Todoist API v1: sync read, sync commands, quick-add, models, error classes. No knowledge of the cache or the UI |
+| `bubble-core` | `crates/core` | library | SQLite store, sync engine, operation queue and replay, domain queries (Today, Upcoming, badge), settings model. No GUI dependency, fully testable headless |
+| `todoist-bubble` | `crates/app` | binary `todoist-bubble` | egui windows, tray, global hotkey, keyring, autostart, fullscreen detection, i18n, logging setup |
+
+All crates use edition 2024 and `publish = false`. The Rust version is pinned in `rust-toolchain.toml`.
+
+### 6.2 Threads
+
+- Main thread: the eframe event loop, with one viewport per window (bubble, panel, hotkey overlay, settings, first run). The Windows tray icon lives on this thread.
+- Engine thread: a tokio runtime running the sync engine, the HTTP client, the timers and the only SQLite connection.
+- The UI sends commands to the engine through a channel; the engine publishes state snapshots and events back and asks egui for a repaint.
+- The Linux tray (ksni) and the global hotkey listener run on their own threads and forward events through channels.
+
+### 6.3 Main dependencies
+
+| Need | Crate |
+| --- | --- |
+| GUI | `eframe`, `egui`, `egui_extras` (date picker) |
+| HTTP | `reqwest` with rustls and native roots |
+| Async runtime | `tokio` |
+| Serialization | `serde`, `serde_json`, `toml` |
+| Local store | `rusqlite` with the `bundled` feature |
+| Dates and timezones | `chrono`, `chrono-tz` |
+| Ids | `uuid` |
+| Errors | `thiserror` in libraries, `anyhow` in the binary |
+| Tray, Windows | `tray-icon` |
+| Tray, Linux | `ksni` |
+| Global hotkey | `global-hotkey` |
+| Keyring | `keyring` (Windows Credential Manager, Secret Service through zbus) |
+| Autostart | `auto-launch` |
+| Single instance | a named local socket or mutex, crate chosen at implementation |
+| i18n | Fluent (`fluent-bundle`) with `sys-locale` |
+| OS theme | `dark-light` |
+| Paths | `directories` |
+| Logging | `tracing`, `tracing-subscriber`, `tracing-appender` |
+| Tests | `wiremock`, `tokio` test runtime |
+
+### 6.4 Local store
+
+One SQLite database in WAL mode, schema migrations applied at startup.
+
+| Table | Content |
+| --- | --- |
+| `sync_state` | `sync_token`, time of the last full and incremental sync |
+| `user` | id, timezone, language |
+| `items` | synced tasks, with the fields used by the UI and the raw JSON |
+| `projects`, `labels` | synced projects and labels |
+| `operations` | queued and failed changes: id, `uuid`, kind, payload, local task id, state (`queued`, `in_flight`, `uncertain`, `failed`), attempts, last error, timestamps |
+| `id_map` | local task id to Todoist id |
+| `kv` | UI state: bubble position, window sizes |
+
+### 6.5 Files
+
+| File | Windows | Linux |
+| --- | --- | --- |
+| Settings | `%APPDATA%\todoist-bubble\config\settings.toml` | `$XDG_CONFIG_HOME/todoist-bubble/settings.toml` |
+| Cache | `%LOCALAPPDATA%\todoist-bubble\data\cache.sqlite3` | `$XDG_DATA_HOME/todoist-bubble/cache.sqlite3` |
+| Logs | `%LOCALAPPDATA%\todoist-bubble\data\logs\` | `$XDG_STATE_HOME/todoist-bubble/logs/` |
+| Token | Credential Manager, service `todoist-bubble`, account `api-token` | Secret Service, same service and account |
+| Autostart | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | `~/.config/autostart/todoist-bubble.desktop` |
+
+### 6.6 Logging
+
+- A log file rotated daily in the logs folder, 7 files kept, plus stderr in debug builds or when launched from a terminal.
+- Level from the settings, default `info`.
+- The token and the `Authorization` header are never logged. Task content is logged only at `debug` and `trace`.
+
+### 6.7 Security
+
+- The token lives only in the keyring and in memory: never in the settings, the cache, the logs or an image.
+- No secret is needed to build the application.
+
+## 7. Docker
+
+### 7.1 Role
+
+Docker holds the whole toolchain: Rust is not installed on the host. The overlay is a desktop application and always runs natively on the host; it never runs in a container. Docker is used for:
+
+- Development: a container that watches the source, cross-compiles the Windows debug executable into a host folder, and runs the tests and lints on every change.
+- Production: a multi-stage build that produces the release packages and exports them to `./dist`.
+
+### 7.2 Deviations from the docker-project conventions
+
+The project follows the team's Docker conventions where they apply, with these deliberate deviations, all due to the application not being a service:
+
+- The `prod` profile of `docker-compose.yml` has no service: release packages are built with `docker buildx build` and the BuildKit local output, which Compose cannot do.
+- `Dockerfile.prod` has no runtime stage and no non-root `USER`: its last stage is `FROM scratch` and holds files only, no process runs.
+- No registry image, no `image:` key, no healthcheck, no published port, no `restart:` policy.
+- A bind mount `./dist/dev` receives the Windows debug executable, besides the source.
+- No variable is needed, so there is no `.env` and no `.env.example`, and the README quick start has no `cp .env.example .env` step.
+
+### 7.3 Files
+
+| File | Role |
+| --- | --- |
+| `docker-compose.yml` | `name: todoist-bubble`, one service `app-dev` in the `dev` profile |
+| `Dockerfile.dev` | Dev toolchain image |
+| `Dockerfile.prod` | Release build and packaging |
+| `.dockerignore` | Shared by both: excludes `.git`, `.env*`, `target`, `dist` and local artifacts |
+| `docker/dev-watch.sh` | Build, test and lint loop run by `app-dev` |
+
+### 7.4 Development
+
+- Start: `docker compose --profile dev up --build --watch`, in the first 20 lines of the README.
+- Base image `rust:<pinned version>-slim-bookworm`, the version matching `rust-toolchain.toml`, with mingw-w64, the X11 and OpenGL development libraries, the `x86_64-pc-windows-gnu` target, clippy, rustfmt and watchexec at a pinned version.
+- Hot reload through Compose `develop.watch`: `sync` of `./crates`, `sync+restart` of `docker/dev-watch.sh`, `rebuild` on `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` and `Dockerfile.dev`. Files are written inside the container, so watchexec gets native file events without polling on the Windows host. The image contains the source, as `develop.watch` requires.
+- On each change, `docker/dev-watch.sh` runs in order: the Windows debug build of `todoist-bubble`, a copy of `todoist-bubble.exe` to `/out` (bind mount of `./dist/dev`), the tests of `todoist-api` and `bubble-core`, `cargo fmt --check`, and clippy with `-D warnings` for the Linux and Windows targets.
+- Windows locks a running executable: while the application runs, the copy step waits and prints a message until the file is free. The developer closes the running application and starts the new `dist/dev/todoist-bubble.exe` from the host.
+- Named volumes for the Cargo registry and the `target` folder, for speed and so that build output stays off the Windows file system.
+- `init: true`; no healthcheck (the service serves nothing and nothing depends on it); no `restart:` policy.
+
+### 7.5 Production build
+
+- Command: `docker buildx build -f Dockerfile.prod --target artifacts --output type=local,dest=dist .`
+- Stages:
+  - `builder`: `rust:<pinned version>-slim-bookworm` (glibc 2.36), mingw-w64, the X11 and OpenGL development libraries, NSIS, zip, cargo-deb at a pinned version. Dependency manifests first, `cargo fetch`, then the source; release builds for both targets with BuildKit cache mounts for the registry and the target folder.
+  - `package`: builds the packages and a `SHA256SUMS` file into `/dist`.
+  - `artifacts`: `FROM scratch`, holding only `/dist`.
+- Packages:
+
+| File | Content |
+| --- | --- |
+| `bubble-for-todoist-<version>-windows-x86_64.zip` | `todoist-bubble.exe`, licenses, README |
+| `bubble-for-todoist-<version>-windows-x86_64-setup.exe` | NSIS installer: Start menu entry, uninstaller that also removes the autostart entry |
+| `bubble-for-todoist-<version>-linux-x86_64.tar.gz` | binary, `.desktop` file, icon, licenses, README |
+| `todoist-bubble_<version>_amd64.deb` | cargo-deb package declaring the X11, OpenGL and D-Bus runtime dependencies and recommending a Secret Service provider |
+| `SHA256SUMS` | checksums of the files above |
+
+- MSI is not produced: WiX needs Windows.
+
+## 8. CI and releases
+
+- GitHub Actions, workflow files named after the team convention: `*.flow.yml` for triggered workflows, `*.inc.yml` for reusable ones.
+- `ci.flow.yml`, on every push and pull request: builds the `Dockerfile.dev` image and runs `cargo fmt --check`, clippy for both targets with `-D warnings`, and the tests; then runs the production build and keeps `dist/` as workflow artifacts. BuildKit layer cache in the GitHub Actions cache.
+- `release.flow.yml`, on a `v*` tag: the same checks, a check that the tag matches the version in the workspace `Cargo.toml` (the job fails otherwise), the production build, release notes generated by git-cliff for that version, and a GitHub Release with the packages and `SHA256SUMS`.
+- Versioning: SemVer, one version for the whole workspace.
+- Changelog: `CHANGELOG.md` generated by git-cliff from the Conventional Commits history, configured in `cliff.toml`, run through its Docker image at a pinned version.
+- Release procedure: bump the workspace version, regenerate `CHANGELOG.md`, commit `chore(release): vX.Y.Z`, tag `vX.Y.Z`, push the tag.
+- Releases are unsigned: Windows SmartScreen shows an "unknown publisher" warning.
+
+## 9. Testing
+
+- `todoist-api`: tests against a wiremock server with Todoist API v1 payloads written from the documentation, stored under `crates/todoist-api/tests/fixtures/`. No real account data.
+- `bubble-core`: tests on in-memory SQLite: Today, Upcoming and badge queries, including timezone and day-boundary cases and the assignee filter; queue replay: batching, local id rewriting, error classes, backoff, the quick-add duplicate guard; field-level updates; reapplying queued operations after a sync.
+- `todoist-bubble`: logic kept out of the views and unit-tested; the windows themselves have no automated tests in v1.
+- No test calls the live Todoist API.
+- All tests run in Docker, in the dev watch loop and in CI.
+
+## 10. Repository layout
+
+```text
+.
+├── Cargo.toml              workspace, shared version and dependencies
+├── Cargo.lock
+├── rust-toolchain.toml
+├── crates/
+│   ├── todoist-api/
+│   ├── core/
+│   └── app/
+│       ├── assets/         icons
+│       └── i18n/           en/, fr/ Fluent catalogs
+├── packaging/
+│   ├── windows/            NSIS script
+│   └── linux/              .desktop file
+├── docker/
+│   └── dev-watch.sh
+├── docker-compose.yml
+├── Dockerfile.dev
+├── Dockerfile.prod
+├── .dockerignore
+├── .github/workflows/
+├── cliff.toml
+├── docs/
+│   └── specs.md
+├── CHANGELOG.md
+├── LICENSE-MIT
+├── LICENSE-APACHE
+└── README.md
+```
+
+License: MIT OR Apache-2.0.
+
+## 11. Known limitations and risks
+
+- XWayland: always-on-top, free positioning and the global hotkey depend on the compositor; they work on GNOME and KDE XWayland in most setups but are not guaranteed.
+- Window transparency depends on the GPU driver and, on X11, on a running compositor. Without one, the bubble shows a square background.
+- The eframe renderer (glow or wgpu) is chosen in the first implementation spike by checking transparent, always-on-top, borderless windows on both targets.
+- The quick-add duplicate guard can link the wrong task if the same text was added elsewhere in the same 2-minute window.
+- Label edits replace the whole list: a label change made elsewhere on the same task while a local label edit was queued is lost.
+- Mocked tests cannot detect a change in the Todoist API.
+- Linux binaries need glibc 2.36 or later: Ubuntu 22.04 is not supported.
+- Unsigned Windows binaries trigger SmartScreen warnings.
+- The name "Bubble for Todoist" and the README note avoid presenting the application as a Doist product; no Todoist logo is used.
+
+## 12. Defaults to confirm
+
+These points were set without an explicit decision and can be changed:
+
+- Single instance: a second launch opens the panel of the running instance.
+- Tasks added offline appear in a Pending section at the top of the Today tab.
+- The Overdue section is ordered by due date before Todoist's order.
+- The hotkey overlay closes on focus loss, like the panel.
+- Keyboard: in the hotkey overlay, `Tab` and arrows navigate, `Space` completes, `Enter` opens the editor; in the editor, `Ctrl+Enter` saves from the description, since `Enter` there inserts a line break.
+- Bubble marks: a grey dot while offline, an orange dot while failed changes exist, the badge capped at `99+`. The tray shows the count in its tooltip and has offline and error icon variants.
+- Panel anchoring: next to the bubble toward the center of the screen, or at the tray corner when opened from the tray.
+- The bubble snaps to the nearest left or right edge and returns to the bottom-right corner of the primary monitor when its monitor is gone.
+- A warning in the date picker when a fixed date would remove a recurrence.
+- Time format: 24-hour in French, 12-hour in English.
+- "Today" follows the timezone of the Todoist account, not the OS.
+- The settings window is a regular, decorated window, not always-on-top.
+- Sign out clears the cache and the queue after a confirmation.
+- Task content is logged only at `debug` and `trace` levels.
