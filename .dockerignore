@@ -1,0 +1,6 @@
+.git
+.github
+.env*
+target
+dist
+docker-compose.override.yml

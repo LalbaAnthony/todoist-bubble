@@ -1,0 +1,36 @@
+name: todoist-bubble
+
+# The overlay runs natively on the host, never in a container: Docker holds the toolchain only (docs/specs.md, section 7).
+# The prod profile has no service: release packages are built with docker buildx (docs/specs.md, section 7.5).
+
+services:
+  app-dev:
+    profiles: [dev]
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    init: true
+    volumes:
+      - cargo-registry:/usr/local/cargo/registry
+      - cargo-target:/app/target
+      - ./dist/dev:/out
+    develop:
+      watch:
+        - action: sync
+          path: ./crates
+          target: /app/crates
+        - action: sync+restart
+          path: ./docker/dev-watch.sh
+          target: /app/docker/dev-watch.sh
+        - action: rebuild
+          path: ./Cargo.toml
+        - action: rebuild
+          path: ./Cargo.lock
+        - action: rebuild
+          path: ./rust-toolchain.toml
+        - action: rebuild
+          path: ./Dockerfile.dev
+
+volumes:
+  cargo-registry:
+  cargo-target:

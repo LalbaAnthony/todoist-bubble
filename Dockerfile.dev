@@ -1,0 +1,52 @@
+# syntax=docker/dockerfile:1
+
+# Dev toolchain: native Linux build, cross-compilation to x86_64-pc-windows-gnu, tests, rustfmt, clippy and the watch loop (docs/specs.md, section 7.4).
+# The Rust version matches rust-toolchain.toml.
+FROM rust:1.100.1-slim-bookworm
+
+ARG WATCHEXEC_VERSION=2.9.1
+ARG WATCHEXEC_SHA256=6f453d071770f175eae3114a43003b7d339831a72c14cfc35c05a149f07655c3
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        xz-utils \
+        pkg-config \
+        gcc-mingw-w64-x86-64 \
+        libx11-dev \
+        libxcursor-dev \
+        libxrandr-dev \
+        libxi-dev \
+        libxkbcommon-dev \
+        libgl-dev \
+        libegl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSLo /tmp/watchexec.tar.xz "https://github.com/watchexec/watchexec/releases/download/v${WATCHEXEC_VERSION}/watchexec-${WATCHEXEC_VERSION}-x86_64-unknown-linux-musl.tar.xz" \
+    && echo "${WATCHEXEC_SHA256}  /tmp/watchexec.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/watchexec.tar.xz -C /tmp \
+    && install -m 0755 "/tmp/watchexec-${WATCHEXEC_VERSION}-x86_64-unknown-linux-musl/watchexec" /usr/local/bin/watchexec \
+    && rm -rf /tmp/watchexec*
+
+WORKDIR /app
+
+# The pinned toolchain with its components and the Windows target.
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install && rustup show active-toolchain
+
+# Dependencies are fetched before the source is copied, so a source change keeps this layer.
+COPY Cargo.toml Cargo.lock ./
+COPY crates/todoist-api/Cargo.toml crates/todoist-api/
+COPY crates/core/Cargo.toml crates/core/
+COPY crates/app/Cargo.toml crates/app/
+RUN mkdir -p crates/todoist-api/src crates/core/src crates/app/src \
+    && touch crates/todoist-api/src/lib.rs crates/core/src/lib.rs crates/app/src/main.rs \
+    && cargo fetch --locked \
+    && rm -rf crates
+
+# develop.watch only syncs changes, so the image holds the source.
+COPY crates crates
+COPY docker docker
+
+CMD ["bash", "/app/docker/dev-watch.sh"]

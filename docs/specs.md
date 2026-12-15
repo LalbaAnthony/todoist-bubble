@@ -321,9 +321,11 @@ The project follows the team's Docker conventions where they apply, with these d
 ### 7.4 Development
 
 - Start: `docker compose --profile dev up --build --watch`, in the first 20 lines of the README.
-- Base image `rust:<pinned version>-slim-bookworm`, the version matching `rust-toolchain.toml`, with mingw-w64, the X11 and OpenGL development libraries, the `x86_64-pc-windows-gnu` target, clippy, rustfmt and watchexec at a pinned version.
+- Base image `rust:<pinned version>-slim-bookworm`, the version matching `rust-toolchain.toml`, with mingw-w64, the X11 and OpenGL development libraries, the `x86_64-pc-windows-gnu` target, clippy, rustfmt and watchexec at a pinned version, installed from its release archive checked against its SHA-256.
 - Hot reload through Compose `develop.watch`: `sync` of `./crates`, `sync+restart` of `docker/dev-watch.sh`, `rebuild` on `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` and `Dockerfile.dev`. Files are written inside the container, so watchexec gets native file events without polling on the Windows host. The image contains the source, as `develop.watch` requires.
 - On each change, `docker/dev-watch.sh` runs in order: the Windows debug build of `todoist-bubble`, a copy of `todoist-bubble.exe` to `/out` (bind mount of `./dist/dev`), the tests of `todoist-api` and `bubble-core`, `cargo fmt --check`, and clippy with `-D warnings` for the Linux and Windows targets.
+- Every step runs even when an earlier one fails, except the copy when the build failed, and the pass ends with an OK or FAIL line per step. A change during a pass cancels it and starts a new one.
+- Every cargo build runs with `--locked`. Since `develop.watch` never copies files from the container to the host, `Cargo.lock` is updated by a one-off `docker compose run` that mounts the repository, listed in `AGENTS.md`.
 - Windows locks a running executable: while the application runs, the copy step waits and prints a message until the file is free. The developer closes the running application and starts the new `dist/dev/todoist-bubble.exe` from the host.
 - Named volumes for the Cargo registry and the `target` folder, for speed and so that build output stays off the Windows file system.
 - `init: true`; no healthcheck (the service serves nothing and nothing depends on it); no `restart:` policy.
