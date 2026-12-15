@@ -2,10 +2,24 @@
 
 ## Overview
 
-Bubble for Todoist (repository, crates and binary `todoist-bubble`): an unofficial Rust desktop overlay for Todoist on Windows and Linux, with a floating bubble, a tray icon, a global hotkey overlay and full offline support. The project is at the specification stage: there is no code, manifest or Docker file yet.
+Bubble for Todoist (repository, crates and binary `todoist-bubble`): an unofficial Rust desktop overlay for Todoist on Windows and Linux, with a floating bubble, a tray icon, a global hotkey overlay and full offline support. Progress is tracked in `docs/plan.md`.
+
+## Commands
+
+Rust is not installed on the host: every command runs in Docker. A one-off command mounts the repository over the image's copy of the source with `-v .:/app`, so it sees the current files and writes back to them.
+
+- Dev loop: `docker compose --profile dev up --build --watch`. Each pass builds `dist/dev/todoist-bubble.exe` (Windows debug), runs the tests of `todoist-api` and `bubble-core`, `cargo fmt --check` and clippy for both targets, then prints an OK/FAIL line per step; a change under `crates/` cancels the pass and starts a new one.
+- One pass, without watching: `docker compose --profile dev run --rm -v .:/app app-dev bash docker/dev-watch.sh --once`.
+- Any cargo command, for example a single test: `docker compose --profile dev run --rm -v .:/app app-dev cargo test -p bubble-core <name>`.
+- Format: `docker compose --profile dev run --rm -v .:/app app-dev cargo fmt --all`.
+- Update `Cargo.lock` after changing a dependency or the workspace version: `docker compose --profile dev run --rm -v .:/app app-dev cargo update --workspace`. Every build runs with `--locked`, so the dev loop and CI fail until `Cargo.lock` is updated.
+- Lint the workflows: `docker run --rm -v .:/repo -w /repo rhysd/actionlint:1.7.12`.
 
 ## Structure
 
+- `crates/todoist-api` (library `todoist-api`), `crates/core` (library `bubble-core`), `crates/app` (binary `todoist-bubble`): the Cargo workspace, described in `docs/specs.md`, section 6.1.
+- `docker/dev-watch.sh`: the dev loop run by the `app-dev` service.
+- `.github/workflows/`: `ci.flow.yml`, which includes `checks.inc.yml`.
 - `docs/specs.md`: the v1 specification, the source of truth for scope, UX, Todoist integration, architecture, Docker, CI and testing.
 - `docs/design.md`: the visual design: color, type, spacing, radius, elevation and motion tokens, icons and component styles.
 - `docs/plan.md`: the delivery plan: lots, their branches, tasks and done criteria, with the progress checklist.
@@ -30,6 +44,8 @@ Bubble for Todoist (repository, crates and binary `todoist-bubble`): an unoffici
 - Linux support is X11 only (XWayland on Wayland sessions), and the application refuses to start without a Secret Service keyring.
 - Todoist API priority is inverted: UI `p1` is API `4`.
 - "Today" is computed in the Todoist account's timezone (`user.tz_info.timezone`), not the OS timezone.
+- From Git Bash on Windows, prefix Docker commands that name container paths with `MSYS_NO_PATHCONV=1`: otherwise `/app/...` is rewritten into a Windows path.
+- `develop.watch` is one-way: files written in the container (`Cargo.lock`, `cargo fmt` output) never reach the host. Use the one-off commands above, which mount the repository.
 
 ## References
 
