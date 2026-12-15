@@ -73,7 +73,8 @@ fn main() -> eframe::Result {
 }
 
 /// On the first test machine, wgpu picked Vulkan: no transparent surface, and a freeze when the
-/// panel viewport opened; GL froze too. DX12 through DirectComposition gives a transparent surface.
+/// panel viewport opened; GL froze too. DX12 through DirectComposition gives a transparent surface,
+/// once the window's GDI surface under it is painted black (see `platform::windows`).
 /// `WGPU_BACKEND` and `WGPU_DX12_PRESENTATION_SYSTEM` still override these defaults.
 #[cfg(all(windows, feature = "wgpu"))]
 fn windows_wgpu_setup() -> eframe::egui_wgpu::WgpuSetup {

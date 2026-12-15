@@ -1,9 +1,21 @@
 //! Win32 side of the spike, through windows-sys.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::io;
 
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+#[cfg(feature = "wgpu")]
+use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DwmSetWindowAttribute,
+};
+#[cfg(feature = "wgpu")]
+use windows_sys::Win32::Graphics::Gdi::{
+    BLACK_BRUSH, GetStockObject, RDW_ERASE, RDW_ERASENOW, RDW_INVALIDATE, RedrawWindow,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
 };
@@ -14,23 +26,36 @@ use windows_sys::Win32::UI::HiDpi::{
     MDT_EFFECTIVE_DPI,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, MONITORINFOF_PRIMARY,
-    SM_SWAPBUTTON, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW, WS_EX_APPWINDOW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT,
+    EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetSystemMetrics,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+    MONITORINFOF_PRIMARY, SM_SWAPBUTTON, SPI_GETCLIENTAREAANIMATION, STYLESTRUCT, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
+    SetWindowPos, SystemParametersInfoW, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT,
+    WM_STYLECHANGING, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
+#[cfg(feature = "wgpu")]
+use windows_sys::Win32::UI::WindowsAndMessaging::{GCLP_HBRBACKGROUND, SetClassLongPtrW};
 use windows_sys::core::BOOL;
 
 use super::GlobalPointer;
 use crate::geometry::{Monitor, PhysRect};
 
-pub struct Platform;
+/// The class winit registers for its windows: the bubble and the panel.
+const WINIT_WINDOW_CLASS: &str = "Window Class";
+
+pub struct Platform {
+    /// Windows already fixed up, by handle.
+    fixed_windows: RefCell<HashSet<usize>>,
+}
 
 impl Platform {
     pub fn new() -> Result<Self, String> {
-        Ok(Self)
+        Ok(Self {
+            fixed_windows: RefCell::new(HashSet::new()),
+        })
     }
 
     pub fn monitors(&self) -> Result<Vec<Monitor>, String> {
@@ -68,8 +93,41 @@ impl Platform {
         })
     }
 
+    /// Windows 11 draws a shadow around winit's windows, which keep `WS_CAPTION` and, for the
+    /// undecorated shadow egui asks for, a 1 px non-client strip at the top; it also draws a 1 px
+    /// border and rounds their corners: all of them outline the transparent margin. With wgpu, the
+    /// swap chain is a DirectComposition visual over the window's GDI surface, which shows white
+    /// while nothing paints it: it is painted black, which the blur-behind winit sets on
+    /// transparent windows turns transparent.
     pub fn fix_up_own_windows(&self) -> Vec<String> {
-        Vec::new()
+        let windows = match own_window_handles() {
+            Ok(windows) => windows,
+            Err(err) => return vec![format!("listing own windows failed: {err}")],
+        };
+        let mut lines = Vec::new();
+        for hwnd in windows {
+            if class_name(hwnd) != WINIT_WINDOW_CLASS
+                || self.fixed_windows.borrow().contains(&(hwnd as usize))
+            {
+                continue;
+            }
+            let actions: Vec<String> = [
+                remove_frame(hwnd),
+                set_dwm_attribute(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, "border removed"),
+                set_dwm_attribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    DWMWCP_DONOTROUND as u32,
+                    "corners square",
+                ),
+            ]
+            .into_iter()
+            .chain(paint_gdi_surface_black(hwnd))
+            .collect();
+            self.fixed_windows.borrow_mut().insert(hwnd as usize);
+            lines.push(format!("window {hwnd:?}: {}", actions.join(", ")));
+        }
+        lines
     }
 
     pub fn environment(&self) -> Vec<(String, String)> {
@@ -108,20 +166,140 @@ impl Platform {
     }
 
     pub fn own_windows(&self) -> Result<Vec<String>, String> {
-        // SAFETY: plain query call without pointers.
-        let mut search = (unsafe { GetCurrentProcessId() }, Vec::<HWND>::new());
-        // SAFETY: the callback only runs during the call and receives a pointer to `search`.
-        let ok = unsafe {
-            EnumWindows(
-                Some(collect_own_window),
-                &mut search as *mut (u32, Vec<HWND>) as LPARAM,
-            )
-        };
-        if ok == 0 {
-            return Err(last_error("EnumWindows"));
-        }
-        Ok(search.1.into_iter().map(describe_window).collect())
+        Ok(own_window_handles()?
+            .into_iter()
+            .map(describe_window)
+            .collect())
     }
+}
+
+/// The top-level windows of this process.
+fn own_window_handles() -> Result<Vec<HWND>, String> {
+    // SAFETY: plain query call without pointers.
+    let mut search = (unsafe { GetCurrentProcessId() }, Vec::<HWND>::new());
+    // SAFETY: the callback only runs during the call and receives a pointer to `search`.
+    let ok = unsafe {
+        EnumWindows(
+            Some(collect_own_window),
+            &mut search as *mut (u32, Vec<HWND>) as LPARAM,
+        )
+    };
+    if ok == 0 {
+        return Err(last_error("EnumWindows"));
+    }
+    Ok(search.1)
+}
+
+/// Id of [`keep_frame_off`] among the window's subclasses.
+const FRAME_SUBCLASS_ID: usize = 1;
+
+/// Takes the window frame off for good: `WS_CAPTION`, which winit sets again on many state changes,
+/// and the 1 px non-client strip winit keeps at the top for the undecorated shadow egui asks for.
+fn remove_frame(hwnd: HWND) -> String {
+    // SAFETY: plain calls on a window of this thread; the subclass procedure is a static
+    // function that removes itself when the window is destroyed.
+    unsafe {
+        if SetWindowSubclass(hwnd, Some(keep_frame_off), FRAME_SUBCLASS_ID, 0) == 0 {
+            return last_error("SetWindowSubclass");
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_CAPTION as isize));
+        let flags = SWP_FRAMECHANGED
+            | SWP_NOMOVE
+            | SWP_NOSIZE
+            | SWP_NOZORDER
+            | SWP_NOOWNERZORDER
+            | SWP_NOACTIVATE;
+        if SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, flags) == 0 {
+            return last_error("SetWindowPos(SWP_FRAMECHANGED)");
+        }
+    }
+    "frame removed".to_owned()
+}
+
+unsafe extern "system" fn keep_frame_off(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    match message {
+        WM_STYLECHANGING if wparam as i32 == GWL_STYLE => {
+            // SAFETY: for GWL_STYLE, WM_STYLECHANGING carries a pointer to a STYLESTRUCT.
+            let styles = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
+            styles.styleNew &= !WS_CAPTION;
+        }
+        // The whole window is client area: returning 0 keeps the proposed rectangle as is.
+        WM_NCCALCSIZE if wparam != 0 => return 0,
+        // Without a caption, the default handling paints a classic title bar over the window
+        // when it loses the focus; -1 asks it not to repaint the non-client area.
+        WM_NCACTIVATE => {
+            // SAFETY: forwards the message to the next procedure of the window.
+            return unsafe { DefSubclassProc(hwnd, message, wparam, -1) };
+        }
+        // winit's windows have no non-client area: nothing to paint there.
+        WM_NCPAINT => return 0,
+        WM_NCDESTROY => {
+            // SAFETY: removes this procedure from the window it was set on.
+            unsafe { RemoveWindowSubclass(hwnd, Some(keep_frame_off), FRAME_SUBCLASS_ID) };
+        }
+        _ => {}
+    }
+    // SAFETY: forwards the message to the next procedure of the window.
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+/// Sets a 32-bit DWM window attribute; returns `done`, or why it failed (Windows 10 refuses the
+/// Windows 11 attributes).
+fn set_dwm_attribute(hwnd: HWND, attribute: i32, value: u32, done: &str) -> String {
+    // SAFETY: `value` outlives the call and its size is given.
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            attribute as u32,
+            (&value as *const u32).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
+    if result == 0 {
+        done.to_owned()
+    } else {
+        format!("DwmSetWindowAttribute({attribute}) failed with {result:#x}")
+    }
+}
+
+/// Paints the window's GDI surface black, now and on every later erase, through the class brush:
+/// the class is winit's, shared by this process's windows only.
+#[cfg(feature = "wgpu")]
+fn paint_gdi_surface_black(hwnd: HWND) -> Option<String> {
+    // SAFETY: plain calls on a window of this thread; a stock brush needs no cleanup.
+    unsafe {
+        let brush = GetStockObject(BLACK_BRUSH);
+        SetLastError(0);
+        if SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush as isize) == 0 && GetLastError() != 0 {
+            return Some(last_error("SetClassLongPtrW(GCLP_HBRBACKGROUND)"));
+        }
+        let flags = RDW_INVALIDATE | RDW_ERASE | RDW_ERASENOW;
+        if RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), flags) == 0 {
+            return Some(last_error("RedrawWindow"));
+        }
+    }
+    Some("GDI surface painted black".to_owned())
+}
+
+/// glow draws into the GDI surface itself: nothing to paint.
+#[cfg(not(feature = "wgpu"))]
+fn paint_gdi_surface_black(_hwnd: HWND) -> Option<String> {
+    None
+}
+
+fn class_name(hwnd: HWND) -> String {
+    let mut class = [0u16; 256];
+    // SAFETY: the buffer is valid for the size given.
+    unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+    wide_to_string(&class)
 }
 
 unsafe extern "system" fn collect_monitor(
@@ -177,17 +355,15 @@ fn monitor(handle: HMONITOR) -> Result<Monitor, String> {
 
 fn describe_window(hwnd: HWND) -> String {
     let mut title = [0u16; 256];
-    let mut class = [0u16; 256];
     let mut bounds = RECT {
         left: 0,
         top: 0,
         right: 0,
         bottom: 0,
     };
-    // SAFETY: the buffers and the rect are valid for the sizes given.
+    // SAFETY: the buffer and the rect are valid for the sizes given.
     let (visible, ex_style) = unsafe {
         GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
-        GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
         GetWindowRect(hwnd, &mut bounds);
         (
             IsWindowVisible(hwnd) != 0,
@@ -211,7 +387,7 @@ fn describe_window(hwnd: HWND) -> String {
         "{:?} \"{}\" class {} {} {}, ex-style [{}]",
         hwnd,
         wide_to_string(&title),
-        wide_to_string(&class),
+        class_name(hwnd),
         if visible { "visible" } else { "hidden" },
         rect(bounds),
         flags.join(" ")

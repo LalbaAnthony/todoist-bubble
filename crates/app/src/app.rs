@@ -571,6 +571,11 @@ impl SpikeApp {
             panel.frames += 1;
             if panel.frames == 1 {
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
+                // The window exists but its first frame is not presented yet: fixing it up now
+                // keeps its default look from showing.
+                if let Ok(platform) = &self.platform {
+                    log_lines.extend(platform.fix_up_own_windows());
+                }
             }
             panel.snapshot = outer_rect.map(|rect| ViewportSnapshot {
                 pixels_per_point: ppp,
