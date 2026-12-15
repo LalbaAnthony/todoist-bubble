@@ -77,6 +77,8 @@ Goal: settle the technical risks of specs section 11 before building the UI.
 
 Done when: the findings are written in specs section 11 and `docs/design.md` (Elevation), through the `docs/window-spike-findings` branch.
 
+Since lot 4a, the spike runs with `todoist-bubble --spike`, without settings, keyring or sync; `--spike --smoke` opens and closes the panel, saves the report next to the binary and quits.
+
 ## Lot 2: Todoist API client
 
 Goal: the `todoist-api` crate, complete and tested against a mock server.
@@ -106,14 +108,16 @@ Done when: the tests pass in Docker and CI.
 
 Goal: the application starts, signs in and keeps its cache in sync, with no real UI yet.
 
-- [ ] Engine thread with its tokio runtime, command and event channels, repaint requests.
-- [ ] Logging: daily rotated file kept 7 days, stderr when available, level from the settings.
-- [ ] Paths, `settings.toml` load and save.
-- [ ] Single instance: a second launch signals the first one and exits.
-- [ ] Token in the keyring; first-run window with validation by a full sync; error window when no keyring is available.
-- [ ] Background sync every 60 s; pause on HTTP 401.
+- [x] Engine thread with its tokio runtime, command and event channels, repaint requests.
+- [x] Logging: daily rotated file kept 7 days, stderr when available, level from the settings.
+- [x] Paths, `settings.toml` load and save.
+- [x] Single instance: a second launch signals the first one and exits.
+- [x] Token in the keyring; first-run window with validation by a full sync; error window when no keyring is available.
+- [x] Background sync every 60 s; pause on HTTP 401.
 
 Done when: from a clean machine, entering a token fills the cache and the logs, on Windows and Linux.
+
+Until lot 5, the spike bubble and its diagnostic panel stand in for the UI once a token is accepted.
 
 ## Lot 4b: app look
 
