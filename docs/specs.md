@@ -55,7 +55,7 @@ The application has three entry points, all active at the same time:
 - The tray icon, which opens the panel on left click and the menu on right click, on Windows and Linux alike.
 - The global hotkey, default `Ctrl+Alt+Space`, which opens the hotkey overlay.
 
-Only one instance runs at a time: launching the application again opens the panel of the running instance and exits.
+Only one instance runs at a time: launching the application again brings the running instance's first-run window to the front when it is open, opens its panel otherwise, and exits. The instances meet on a named pipe on Windows and an abstract Unix socket on Linux, both per user.
 
 ### 4.2 Floating bubble
 
@@ -138,6 +138,8 @@ A regular, decorated window, opened from the tray menu, the bubble menu and a se
 - Sign out deletes the token from the keyring and clears the local cache and queue, after a confirmation that names the number of queued changes that would be lost.
 - When the hotkey cannot be registered (taken by another application), the settings window and the tray tooltip show it; the application keeps running.
 - The refresh interval is fixed at 60 s and is not a setting.
+- `settings.toml` holds one flat key per setting, the token excepted: `hotkey` (text such as `"Ctrl+Alt+Space"`), `start_with_os`, `show_bubble`, `bubble_size` (`S`, `M`, `L`), `theme` (`system`, `light`, `dark`), `language` (`system`, `en`, `fr`) and `log_level`. The first launch writes it with the defaults, under a header and with the allowed values in a comment after each key.
+- A missing key takes its default, and an unknown key is ignored with a warning in the log. A syntax error or an invalid value stops the start: an error window names the file to fix or delete.
 
 ### 4.10 Tray icon and menu
 
@@ -148,9 +150,12 @@ A regular, decorated window, opened from the tray menu, the bubble menu and a se
 ### 4.11 First run and authentication
 
 - With no token in the keyring, a first-run window asks for the personal API token, with a link to the Todoist integrations settings page (`https://app.todoist.com/app/settings/integrations`).
-- The token is checked by a full sync. When it succeeds, the token is stored in the keyring and the bubble appears.
-- When no keyring is available (Linux without Secret Service), a window explains the requirement and the application exits.
-- When Todoist answers HTTP 401 later on, sync and replay pause, the queue is kept, the bubble shows the error mark, and the panel footer offers to replace the token. An HTTP 403 refuses one change only and is handled as a permanent error (5.4).
+- The first-run window is borderless, with the application's frame, its own close button and drag area, and keeps a taskbar entry. It opens centered in the work area of the primary monitor, 420 px wide and as tall as its content, and cannot be resized. The token field is masked, with a Show button; the entered text is trimmed.
+- The token is checked by a full sync, while the Connect button reads `Checking…`. When it succeeds, the token is stored in the keyring and the bubble appears. Otherwise the window stays open with the reason: Todoist refused the token, Todoist cannot be reached, or the error.
+- Closing the first-run window at first launch quits the application.
+- When the keyring is unavailable or fails (Linux without Secret Service, a Credential Manager error), at startup or when the token is stored, a window explains the requirement and the application exits.
+- Every other startup failure (a settings file that cannot be read, a cache that cannot be opened) shows an error window with the same frame, the error and a Quit button.
+- When Todoist answers HTTP 401 later on, sync and replay pause, the queue is kept and the token stays in the keyring. The first-run window comes back and says that Todoist no longer accepts the saved token; a token that passes the full sync replaces the old one and sync resumes. Closing that window only closes it: the application keeps running, paused, and the window comes back at the next launch. The bubble shows the error mark, and the panel footer offers to replace the token. An HTTP 403 refuses one change only and is handled as a permanent error (5.4).
 
 ### 4.12 Sync status and failed changes
 
@@ -177,6 +182,7 @@ A regular, decorated window, opened from the tray menu, the bubble menu and a se
 - `POST /api/v1/sync` with `resource_types` `["items", "projects", "labels", "user"]`.
 - First sync with `sync_token` `*` (full sync), then incremental syncs with the last `sync_token`.
 - Triggers: application start, opening the panel or the hotkey overlay, every 60 s in the background, and right after a replay.
+- A failed background sync is tried again at the next 60 s tick, or later when Todoist sends `retry_after`. A permanent error is tried again every 60 s too, and is logged when it first appears or changes. A network error marks the application offline until a sync succeeds.
 - The badge and the lists are read from the local cache only.
 - Tasks, projects and labels are kept with the full JSON Todoist sent. The `user` object is not, since it contains the API token.
 - A response with an object that does not match the expected model (a missing field, another type, an unknown timezone) fails the whole sync as a permanent error: the cache is left unchanged.
@@ -228,34 +234,34 @@ All crates use edition 2024 and `publish = false`. The Rust version is pinned in
 ### 6.2 Threads
 
 - Main thread: the eframe event loop, with one viewport per window (bubble, panel, hotkey overlay, settings, first run). The Windows tray icon lives on this thread.
-- Engine thread: a tokio runtime running the sync engine, the HTTP client, the timers and the only SQLite connection.
+- Engine thread: a current-thread tokio runtime running the sync engine, the HTTP client, the timers, the single-instance listener and the only SQLite connection. Keyring calls run on its blocking pool, or on the main thread at startup.
 - The UI sends commands to the engine through a channel; the engine publishes state snapshots and events back and asks egui for a repaint.
 - The Linux tray (ksni) and the global hotkey listener run on their own threads and forward events through channels.
 
 ### 6.3 Main dependencies
 
-| Need                | Crate                                                               |
-| ------------------- | ------------------------------------------------------------------- |
-| GUI                 | `eframe`, `egui`, `egui_extras` (date picker)                       |
-| Icons               | `egui-phosphor` (Phosphor, regular weight)                          |
-| HTTP                | `reqwest` with rustls and the OS certificate verifier               |
-| Async runtime       | `tokio`                                                             |
-| Serialization       | `serde`, `serde_json`, `toml`                                       |
-| Local store         | `rusqlite` with the `bundled` feature, `rusqlite_migration`         |
-| Dates and timezones | `chrono`, `chrono-tz`                                               |
-| Ids                 | `uuid`                                                              |
-| Errors              | `thiserror` in libraries, `anyhow` in the binary                    |
-| Tray, Windows       | `tray-icon`                                                         |
-| Tray, Linux         | `ksni`                                                              |
-| Global hotkey       | `global-hotkey`                                                     |
-| Keyring             | `keyring` (Windows Credential Manager, Secret Service through zbus) |
-| Autostart           | `auto-launch`                                                       |
-| Single instance     | a named local socket or mutex, crate chosen at implementation       |
-| i18n                | Fluent (`fluent-bundle`) with `sys-locale`                          |
-| OS theme            | `dark-light`                                                        |
-| Paths               | `directories`                                                       |
-| Logging             | `tracing`, `tracing-subscriber`, `tracing-appender`                 |
-| Tests               | `wiremock`, `tokio` test runtime                                    |
+| Need                | Crate                                                                                                    |
+| ------------------- | -------------------------------------------------------------------------------------------------------- |
+| GUI                 | `eframe`, `egui`, `egui_extras` (date picker)                                                            |
+| Icons               | `egui-phosphor` (Phosphor, regular weight)                                                               |
+| HTTP                | `reqwest` with rustls and the OS certificate verifier                                                    |
+| Async runtime       | `tokio`                                                                                                  |
+| Serialization       | `serde`, `serde_json`, `toml`                                                                            |
+| Local store         | `rusqlite` with the `bundled` feature, `rusqlite_migration`                                              |
+| Dates and timezones | `chrono`, `chrono-tz`                                                                                    |
+| Ids                 | `uuid`                                                                                                   |
+| Errors              | `thiserror` in libraries, `anyhow` in the binary                                                         |
+| Tray, Windows       | `tray-icon`                                                                                              |
+| Tray, Linux         | `ksni`                                                                                                   |
+| Global hotkey       | `global-hotkey`                                                                                          |
+| Keyring             | `keyring-core`, `windows-native-keyring-store`, `zbus-secret-service-keyring-store` (tokio, Rust crypto) |
+| Autostart           | `auto-launch`                                                                                            |
+| Single instance     | `tokio::net`: a named pipe on Windows, an abstract Unix socket on Linux                                  |
+| i18n                | Fluent (`fluent-bundle`) with `sys-locale`                                                               |
+| OS theme            | `dark-light`                                                                                             |
+| Paths               | `directories`                                                                                            |
+| Logging             | `tracing`, `tracing-subscriber`, `tracing-appender`                                                      |
+| Tests               | `wiremock`, `tokio` test runtime                                                                         |
 
 ### 6.4 Local store
 
@@ -288,8 +294,9 @@ One SQLite database in WAL mode. Schema migrations, written with `rusqlite_migra
 ### 6.6 Logging
 
 - A log file rotated daily in the logs folder, 7 files kept, plus stderr in debug builds or when launched from a terminal.
-- On Windows, debug builds use the console subsystem, so stderr shows in a console window; release builds use the GUI subsystem and open no console.
-- Level from the settings, default `info`.
+- On Windows, debug builds use the console subsystem, so stderr shows in a console window; release builds use the GUI subsystem and open no console, but write to the console they were launched from, if any.
+- Level from the settings, default `info`, for the application's crates; dependencies log at that level or `warn`, whichever is lower.
+- Lines carry the local time with its offset; files rotate at midnight UTC and are named after the UTC date. A panic is logged before the application stops.
 - The token and the `Authorization` header are never logged. Task content is logged only at `debug` and `trace`.
 
 ### 6.7 Security
@@ -429,7 +436,6 @@ License: MIT OR Apache-2.0.
 
 These points were set without an explicit decision and can be changed:
 
-- Single instance: a second launch opens the panel of the running instance.
 - Tasks added offline appear in a Pending section at the top of the Today tab.
 - Empty Upcoming days keep their header with "Nothing due"; an empty Today tab offers to open the Upcoming tab.
 - The inline editor has Cancel and Save buttons besides the keyboard shortcuts.
