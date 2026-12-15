@@ -81,13 +81,13 @@ Done when: the findings are written in specs section 11 and `docs/design.md` (El
 
 Goal: the `todoist-api` crate, complete and tested against a mock server.
 
-- [ ] Models: task, project, label, user, due date; priority mapping (UI `p1` is API `4`).
-- [ ] Sync read: full and incremental, resource types `items`, `projects`, `labels`, `user`.
-- [ ] Sync commands with `uuid` and `temp_id`: `item_update` with changed fields only, `item_move`, `item_close`; `sync_status` parsing.
-- [ ] Quick-add endpoint.
-- [ ] Error classes: transient, authentication, permanent, with `retry_after`.
-- [ ] HTTP client: rustls with native roots, timeouts, proxy variables.
-- [ ] Fixtures written from the API documentation, wiremock tests.
+- [x] Models: task, project, label, user, due date; priority mapping (UI `p1` is API `4`).
+- [x] Sync read: full and incremental, resource types `items`, `projects`, `labels`, `user`.
+- [x] Sync commands with `uuid` and `temp_id`: `item_update` with changed fields only, `item_move`, `item_close`; `sync_status` parsing.
+- [x] Quick-add endpoint.
+- [x] Error classes: transient, authentication, permanent, with `retry_after`.
+- [x] HTTP client: rustls with the OS certificate verifier, timeouts, proxy variables and Windows proxy settings, gzip.
+- [x] Fixtures written from the API documentation, wiremock tests.
 
 Done when: the tests pass in Docker and CI.
 
@@ -111,7 +111,7 @@ Goal: the application starts, signs in and keeps its cache in sync, with no real
 - [ ] Paths, `settings.toml` load and save.
 - [ ] Single instance: a second launch signals the first one and exits.
 - [ ] Token in the keyring; first-run window with validation by a full sync; error window when no keyring is available.
-- [ ] Background sync every 60 s; pause on HTTP 401 and 403.
+- [ ] Background sync every 60 s; pause on HTTP 401.
 
 Done when: from a clean machine, entering a token fills the cache and the logs, on Windows and Linux.
 
