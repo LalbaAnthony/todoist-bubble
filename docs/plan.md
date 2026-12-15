@@ -27,7 +27,7 @@ Version 0.1 of the plan, written on 2026-12-15 with the project owner. It splits
 - There is no pull request: the finished lot is merged into `develop` locally, `develop` is pushed and the lot branch is deleted.
 - A lot is done when the Docker dev loop and CI are green (format, clippy for both targets, tests), the docs it makes stale are updated, and, for lots marked "Linux check", the owner has run it on their Linux machine.
 - From lot 0, CI keeps the Windows and Linux release binaries of each push as workflow artifacts: the Linux checks use them. Until lot 10, they are built with the dev image. The Linux binary loses its executable bit in the artifact zip: run `chmod +x todoist-bubble` after downloading it.
-- The code of lot 1 is never merged. Its findings land in the docs through a separate `docs/window-spike-findings` branch, which is merged.
+- The code of lot 1 is merged into `develop` on the owner's decision, before the manual checks of the lot. Its findings land in the docs through a separate `docs/window-spike-findings` branch, which is merged.
 - A decision that `docs/specs.md` or `docs/design.md` does not settle is asked to the owner when the lot reaches it. The known ones are listed under each lot.
 
 ## Overview
@@ -35,7 +35,7 @@ Version 0.1 of the plan, written on 2026-12-15 with the project owner. It splits
 | Lot | Branch                       | Goal                                             | Linux check |
 | --- | ---------------------------- | ------------------------------------------------ | ----------- |
 | 0   | `chore/scaffold`             | Workspace, Docker dev loop, CI checks            | No          |
-| 1   | `spike/windows`              | Validate the overlay windows, never merged       | Yes         |
+| 1   | `spike/windows`              | Validate the overlay windows                     | Yes         |
 | 2   | `feat/todoist-api`           | Todoist API v1 client                            | No          |
 | 3   | `feat/core-sync-read`        | SQLite cache, read sync, Today and Upcoming      | No          |
 | 4a  | `feat/app-runtime`           | Engine thread, settings, keyring, first run      | Yes         |
@@ -65,7 +65,7 @@ Done when: `docker compose --profile dev up --build --watch` writes `dist/dev/to
 
 ## Lot 1: window spike
 
-Goal: settle the technical risks of specs section 11 before building the UI. Throwaway code.
+Goal: settle the technical risks of specs section 11 before building the UI.
 
 - [ ] Borderless, transparent, always-on-top bubble without a taskbar entry, on Windows and on X11.
 - [ ] Drag, snap to the edge of the work area, multi-monitor coordinates.

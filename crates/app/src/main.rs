@@ -1,5 +1,5 @@
-//! Window spike (docs/plan.md, lot 1): throwaway code, never merged. It checks the overlay windows
-//! on Windows and X11 and writes a diagnostic report.
+//! Window spike (docs/plan.md, lot 1): it checks the overlay windows on Windows and X11 and writes a
+//! diagnostic report.
 
 // Release builds use the Windows GUI subsystem: no console window. Debug builds keep the console, so stderr stays visible.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
