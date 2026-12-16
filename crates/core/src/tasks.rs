@@ -1,6 +1,7 @@
 //! What the task lists show (docs/specs.md, section 4.5).
 
 use chrono::{NaiveDate, NaiveTime};
+use chrono_tz::Tz;
 use todoist_api::{DueDate, Priority, ProjectId, TaskId, UserId};
 
 /// The Upcoming tab covers the days from tomorrow to this many days ahead.
@@ -50,4 +51,15 @@ pub struct TodayView {
 pub struct UpcomingDay {
     pub day: NaiveDate,
     pub tasks: Vec<TaskRow>,
+}
+
+/// Both tabs at one moment, with the day and the timezone they were computed in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lists {
+    /// Today in the account timezone.
+    pub day: NaiveDate,
+    /// The account timezone; UTC before the first sync.
+    pub timezone: Tz,
+    pub today: TodayView,
+    pub upcoming: Vec<UpcomingDay>,
 }

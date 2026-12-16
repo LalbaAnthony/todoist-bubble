@@ -248,6 +248,8 @@ impl RuntimeApp {
                     wake_root(ctx);
                 }
             }
+            // Sent only when asked for, and no window asks for them yet.
+            Event::Lists(_) => {}
         }
     }
 

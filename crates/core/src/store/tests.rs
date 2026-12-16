@@ -181,6 +181,43 @@ fn the_day_changes_at_midnight_in_the_account_timezone() {
 }
 
 #[test]
+fn lists_carry_both_tabs_with_the_account_day_and_timezone() {
+    let store = store_with(&full_sync(
+        work(),
+        vec![
+            task("overdue", on("2025-01-10")),
+            task("today", on("2025-01-11")),
+            task("upcoming", on("2025-01-12")),
+        ],
+    ));
+
+    let lists = store.lists(now()).expect("the lists read");
+    assert_eq!(lists.day, day(2025, 1, 11));
+    assert_eq!(lists.timezone, chrono_tz::Asia::Tokyo);
+    assert_eq!(
+        lists.today,
+        store.today(now()).expect("the Today tab reads")
+    );
+    assert_eq!(
+        lists.upcoming,
+        store.upcoming(now()).expect("the Upcoming tab reads")
+    );
+    assert_eq!(ids(&lists.today.overdue), ["overdue"]);
+    assert_eq!(ids(&lists.upcoming[0].tasks), ["upcoming"]);
+}
+
+#[test]
+fn lists_before_the_first_sync_are_empty_in_utc() {
+    let store = Store::open_in_memory().expect("the cache opens");
+
+    let lists = store.lists(now()).expect("the lists read");
+    assert_eq!(lists.day, day(2025, 1, 10));
+    assert_eq!(lists.timezone, chrono_tz::UTC);
+    assert!(lists.today.overdue.is_empty() && lists.today.today.is_empty());
+    assert!(lists.upcoming.is_empty());
+}
+
+#[test]
 fn upcoming_lists_seven_days_from_tomorrow() {
     let store = store_with(&full_sync(
         work(),

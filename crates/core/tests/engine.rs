@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bubble_core::{
-    Auth, Command, Engine, EngineConfig, EngineHandle, Event, SignInFailure, Snapshot, Store,
-    TokenVault,
+    Auth, Command, Engine, EngineConfig, EngineHandle, Event, Lists, SignInFailure, Snapshot,
+    Store, TokenVault,
 };
 use serde_json::{Value, json};
 use todoist_api::{ApiToken, ClientConfig, Url};
@@ -15,7 +15,11 @@ use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const INTERVAL: Duration = Duration::from_millis(150);
+/// Longer than any test: the only syncs are the first one and those the test asks for.
+const LONG_INTERVAL: Duration = Duration::from_secs(600);
 const WAIT: Duration = Duration::from_secs(5);
+/// How long a test waits to see that nothing more happens.
+const QUIET: Duration = Duration::from_millis(300);
 
 /// Records the tokens it stores, or refuses them.
 #[derive(Default)]
@@ -43,26 +47,36 @@ struct Running {
     notifications: Arc<AtomicUsize>,
 }
 
-fn config(base: &str) -> EngineConfig {
+fn config(base: &str, sync_interval: Duration) -> EngineConfig {
     EngineConfig {
         client: ClientConfig {
             base_url: Url::parse(&format!("{base}/api/v1/")).expect("valid server URL"),
             ..ClientConfig::default()
         },
-        sync_interval: INTERVAL,
+        sync_interval,
     }
 }
 
 fn start(base: &str, token: Option<&str>, vault: TestVault) -> Running {
+    let store = Store::open_in_memory().expect("the cache opens");
+    start_with(store, base, token, vault, INTERVAL)
+}
+
+fn start_with(
+    store: Store,
+    base: &str,
+    token: Option<&str>,
+    vault: TestVault,
+    sync_interval: Duration,
+) -> Running {
     let vault = Arc::new(vault);
     let notifications = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&notifications);
-    let store = Store::open_in_memory().expect("the cache opens");
     let token = token.map(ApiToken::new);
     let (engine, handle) = Engine::new(
         store,
         token.as_ref(),
-        config(base),
+        config(base, sync_interval),
         Arc::clone(&vault) as Arc<dyn TokenVault>,
         Arc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
@@ -163,6 +177,31 @@ async fn next_event(running: &Running) -> Event {
             Err(err) => panic!("no engine event in time: {err}"),
         }
     }
+}
+
+async fn wait_for_requests(server: &MockServer, count: usize) {
+    tokio::time::timeout(WAIT, async {
+        while sync_requests(server).await < count {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the syncs are sent in time");
+}
+
+async fn next_lists(running: &Running) -> Arc<Lists> {
+    match next_event(running).await {
+        Event::Lists(lists) => lists,
+        other => panic!("expected the lists, got {other:?}"),
+    }
+}
+
+fn send(running: &Running, command: Command) {
+    running
+        .handle
+        .commands
+        .send(command)
+        .expect("the engine takes commands");
 }
 
 /// A server address that refuses connections.
@@ -361,4 +400,158 @@ async fn an_unreachable_server_is_offline() {
     let snapshot = wait_for_snapshot(&mut running, |s| s.last_error.is_some()).await;
     assert!(snapshot.offline);
     assert_eq!(snapshot.auth, Auth::SignedIn);
+}
+
+#[tokio::test]
+async fn sync_now_syncs_at_once_and_restarts_the_interval() {
+    let server = MockServer::start().await;
+    mount_full_sync(&server, "stored").await;
+    mount_incremental_sync(&server).await;
+
+    let store = Store::open_in_memory().expect("the cache opens");
+    let mut running = start_with(
+        store,
+        &server.uri(),
+        Some("stored"),
+        TestVault::default(),
+        LONG_INTERVAL,
+    );
+    wait_for_snapshot(&mut running, |s| s.last_synced_at.is_some()).await;
+    assert_eq!(sync_requests(&server).await, 1);
+
+    send(&running, Command::SyncNow);
+    wait_for_requests(&server, 2).await;
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(
+        sync_requests(&server).await,
+        2,
+        "the next sync waits an interval"
+    );
+}
+
+#[tokio::test]
+async fn sync_now_without_a_token_does_nothing() {
+    let server = MockServer::start().await;
+    mount_full_sync(&server, "stored").await;
+
+    let running = start(&server.uri(), None, TestVault::default());
+    send(&running, Command::SyncNow);
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(sync_requests(&server).await, 0);
+}
+
+#[tokio::test]
+async fn sync_now_waits_for_todoist_retry_after() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/sync"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "600"))
+        .mount(&server)
+        .await;
+
+    let store = Store::open_in_memory().expect("the cache opens");
+    let mut running = start_with(
+        store,
+        &server.uri(),
+        Some("stored"),
+        TestVault::default(),
+        LONG_INTERVAL,
+    );
+    wait_for_snapshot(&mut running, |s| s.last_error.is_some()).await;
+    assert_eq!(sync_requests(&server).await, 1);
+
+    send(&running, Command::SyncNow);
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(sync_requests(&server).await, 1, "Todoist asked to wait");
+}
+
+#[tokio::test]
+async fn watched_lists_follow_each_sync() {
+    let server = MockServer::start().await;
+    mount_full_sync(&server, "stored").await;
+    mount_incremental_sync(&server).await;
+
+    let store = Store::open_in_memory().expect("the cache opens");
+    let mut running = start_with(
+        store,
+        &server.uri(),
+        Some("stored"),
+        TestVault::default(),
+        LONG_INTERVAL,
+    );
+    wait_for_snapshot(&mut running, |s| s.last_synced_at.is_some()).await;
+
+    send(&running, Command::WatchLists(true));
+    let lists = next_lists(&running).await;
+    assert_eq!(lists.timezone, chrono_tz::Europe::Paris);
+    let overdue: Vec<&str> = lists
+        .today
+        .overdue
+        .iter()
+        .map(|row| row.content.as_str())
+        .collect();
+    assert_eq!(overdue, ["Overdue for ever"]);
+    assert_eq!(lists.upcoming.len(), 7);
+
+    send(&running, Command::SyncNow);
+    next_lists(&running).await;
+
+    send(&running, Command::WatchLists(false));
+    send(&running, Command::SyncNow);
+    wait_for_requests(&server, 3).await;
+    tokio::time::sleep(QUIET).await;
+    assert!(
+        matches!(running.handle.events.try_recv(), Err(TryRecvError::Empty)),
+        "no lists once unwatched"
+    );
+
+    send(&running, Command::SendLists);
+    next_lists(&running).await;
+}
+
+#[tokio::test]
+async fn ui_state_is_saved_in_the_cache() {
+    let path = std::env::temp_dir().join(format!(
+        "bubble-core-engine-ui-state-{}.sqlite3",
+        std::process::id()
+    ));
+    let store = Store::open(&path).expect("the cache opens");
+    let running = start_with(
+        store,
+        &closed_address(),
+        None,
+        TestVault::default(),
+        LONG_INTERVAL,
+    );
+    send(
+        &running,
+        Command::SaveUiState {
+            key: "panel_tab".to_owned(),
+            value: "upcoming".to_owned(),
+        },
+    );
+
+    let reader = Store::open(&path).expect("a second connection opens");
+    let saved = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Some(value) = reader.kv_get("panel_tab").expect("the kv table reads") {
+                return value;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the value is saved in time");
+    assert_eq!(saved, "upcoming");
+
+    drop(reader);
+    drop(running);
+    for suffix in ["", "-wal", "-shm"] {
+        let file = format!("{}{suffix}", path.display());
+        if let Err(err) = std::fs::remove_file(&file)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("cannot remove {file}: {err}");
+        }
+    }
 }

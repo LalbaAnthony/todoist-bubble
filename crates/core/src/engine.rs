@@ -15,6 +15,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::store::{ApplySummary, Store, StoreError};
 use crate::sync::{SyncError, full_sync, read_sync};
+use crate::tasks::Lists;
 
 /// The background sync period, fixed (docs/specs.md, section 4.9).
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(60);
@@ -31,6 +32,15 @@ pub trait TokenVault: Send + Sync + 'static {
 pub enum Command {
     /// Check a token by a full sync; when it passes, store it and sync with it from then on.
     SignIn(ApiToken),
+    /// Sync now, as when the panel opens; the next background sync follows one interval later.
+    /// Ignored without an accepted token, and while Todoist's `retry_after` runs.
+    SyncNow,
+    /// Send the lists once.
+    SendLists,
+    /// While on, send the lists after every sync; turning it on sends them at once.
+    WatchLists(bool),
+    /// Keep a value of the UI state, such as the bubble position, in the cache's `kv` table.
+    SaveUiState { key: String, value: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,7 +69,7 @@ pub struct Snapshot {
 }
 
 /// One-off news for the UI.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// A token passed the full sync and is stored.
     SignedIn,
@@ -68,6 +78,9 @@ pub enum Event {
     TokenNotSaved(String),
     /// Todoist refused the stored token during a background sync.
     AuthenticationLost,
+    /// Both tabs, read from the cache: after `SendLists`, `WatchLists(true)`, and each sync while
+    /// the lists are watched.
+    Lists(Arc<Lists>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,6 +136,10 @@ pub struct Engine {
     events: std_mpsc::Sender<Event>,
     /// The last sync error written at warn or error level: the same error again goes to debug.
     logged_error: Option<String>,
+    /// The UI shows the lists: they follow each sync.
+    watching_lists: bool,
+    /// Todoist's `retry_after`: no sync before then, even when asked.
+    not_before: Option<Instant>,
 }
 
 impl Engine {
@@ -163,6 +180,8 @@ impl Engine {
             snapshot,
             events,
             logged_error: None,
+            watching_lists: false,
+            not_before: None,
         };
         let handle = EngineHandle {
             commands: command_sender,
@@ -188,13 +207,27 @@ impl Engine {
                                 next_sync = Some(Instant::now() + self.config.sync_interval);
                             }
                         }
+                        Command::SyncNow => {
+                            if self.client.is_none() {
+                                debug!("sync asked without an accepted token: ignored");
+                            } else if self.not_before.is_some_and(|at| Instant::now() < at) {
+                                debug!("sync asked while Todoist asks to wait: ignored");
+                            } else {
+                                next_sync = self.sync().await.map(|delay| Instant::now() + delay);
+                            }
+                        }
+                        Command::SendLists => self.send_lists(),
+                        Command::WatchLists(on) => {
+                            self.watching_lists = on;
+                            if on {
+                                self.send_lists();
+                            }
+                        }
+                        Command::SaveUiState { key, value } => self.save_ui_state(&key, &value),
                     }
                 }
                 () = sleep_until(next_sync) => {
-                    next_sync = self
-                        .background_sync()
-                        .await
-                        .map(|delay| Instant::now() + delay);
+                    next_sync = self.sync().await.map(|delay| Instant::now() + delay);
                 }
             }
         }
@@ -246,14 +279,28 @@ impl Engine {
         info!("signed in: the token is stored");
         self.client = Some(client);
         self.logged_error = None;
+        self.not_before = None;
         self.synced(summary, Auth::SignedIn);
         self.send(Event::SignedIn);
+        if self.watching_lists {
+            self.send_lists();
+        }
         true
     }
 
-    /// Returns the delay before the next sync, or `None` when sync pauses.
-    async fn background_sync(&mut self) -> Option<Duration> {
+    /// A read sync with the accepted token, then the lists when they are watched. Returns the
+    /// delay before the next sync, or `None` when sync pauses.
+    async fn sync(&mut self) -> Option<Duration> {
+        let next = self.read_sync().await;
+        if self.watching_lists {
+            self.send_lists();
+        }
+        next
+    }
+
+    async fn read_sync(&mut self) -> Option<Duration> {
         let client = self.client.clone()?;
+        self.not_before = None;
         self.publish(|snapshot| snapshot.syncing = true);
         let interval = self.config.sync_interval;
         let err = match read_sync(&mut self.store, &client, Utc::now()).await {
@@ -292,6 +339,7 @@ impl Engine {
             }
             ErrorClass::Transient => {
                 self.log_sync_error(&message, false);
+                self.not_before = retry_after.map(|delay| Instant::now() + delay);
                 self.publish(|snapshot| {
                     snapshot.syncing = false;
                     snapshot.offline = offline;
@@ -351,6 +399,20 @@ impl Engine {
                 snapshot.badge_count = count;
             }
         });
+    }
+
+    fn send_lists(&self) {
+        match self.store.lists(Utc::now()) {
+            Ok(lists) => self.send(Event::Lists(Arc::new(lists))),
+            Err(err) => error!("cannot read the lists: {err}"),
+        }
+    }
+
+    fn save_ui_state(&self, key: &str, value: &str) {
+        match self.store.kv_set(key, value) {
+            Ok(()) => debug!("UI state {key:?} saved"),
+            Err(err) => error!("cannot save the UI state {key:?}: {err}"),
+        }
     }
 
     /// Writes a sync error when it first appears or changes; a repeat goes to debug.

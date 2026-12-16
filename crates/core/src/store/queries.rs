@@ -9,7 +9,7 @@ use todoist_api::{DueDate, Priority, ProjectId, SyncToken, TaskId, User, UserId}
 
 use super::{Store, StoreError, parse_timezone};
 use crate::day::due_time;
-use crate::tasks::{TaskDue, TaskRow, TodayView, UPCOMING_DAYS, UpcomingDay};
+use crate::tasks::{Lists, TaskDue, TaskRow, TodayView, UPCOMING_DAYS, UpcomingDay};
 
 impl Store {
     /// The token of the last read sync; `None` before the first one.
@@ -100,6 +100,17 @@ impl Store {
                 }
             })
             .collect())
+    }
+
+    /// Both tabs at `now`, with the day and the timezone they follow.
+    pub fn lists(&self, now: DateTime<Utc>) -> Result<Lists, StoreError> {
+        let timezone = self.user()?.map_or(Tz::UTC, |user| user.timezone);
+        Ok(Lists {
+            day: local_day(now, timezone),
+            timezone,
+            today: self.today(now)?,
+            upcoming: self.upcoming(now)?,
+        })
     }
 
     /// The bubble badge at `now`: open tasks due today or overdue, assigned to the user or to

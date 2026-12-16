@@ -19,4 +19,4 @@ pub use settings::{
 };
 pub use store::{ApplySummary, Store, StoreError};
 pub use sync::{READ_RESOURCES, SyncError, full_sync, read_sync};
-pub use tasks::{TaskDue, TaskRow, TodayView, UPCOMING_DAYS, UpcomingDay};
+pub use tasks::{Lists, TaskDue, TaskRow, TodayView, UPCOMING_DAYS, UpcomingDay};
