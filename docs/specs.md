@@ -150,7 +150,7 @@ A regular, decorated window, opened from the tray menu, the bubble menu and a se
 ### 4.11 First run and authentication
 
 - With no token in the keyring, a first-run window asks for the personal API token, with a link to the Todoist integrations settings page (`https://app.todoist.com/app/settings/integrations`).
-- The first-run window is borderless, with the application's frame, its own close button and drag area, and keeps a taskbar entry. It opens centered in the work area of the primary monitor, 420 px wide and as tall as its content, and cannot be resized. The token field is masked, with a Show button; the entered text is trimmed.
+- The first-run window is borderless, with the application's frame, its own close button and drag area, and keeps a taskbar entry. It opens centered in the work area of the primary monitor, 420 px wide and as tall as its content, and cannot be resized. The token field is masked, with a Show/Hide text button inside its right end; the entered text is trimmed.
 - The token is checked by a full sync, while the Connect button reads `Checking…`. When it succeeds, the token is stored in the keyring and the bubble appears. Otherwise the window stays open with the reason: Todoist refused the token, Todoist cannot be reached, or the error.
 - Closing the first-run window at first launch quits the application.
 - When the keyring is unavailable or fails (Linux without Secret Service, a Credential Manager error), at startup or when the token is stored, a window explains the requirement and the application exits.
@@ -164,8 +164,8 @@ A regular, decorated window, opened from the tray menu, the bubble menu and a se
 
 ### 4.13 Theme and language
 
-- The theme follows the OS light or dark setting, with the override in the settings.
-- The UI is in English and French, chosen from the OS locale with the override in the settings; any other locale falls back to English. All strings live in Fluent catalogs.
+- The theme follows the OS light or dark setting, with the override in the settings. The OS setting is read once at startup (the Windows registry, the XDG desktop portal on Linux): a change made while the application runs applies at the next launch. When the OS gives no answer (no portal, no preference, an unreadable registry), the theme is dark.
+- The UI is in English and French, chosen from the OS locale with the override in the settings; any other locale falls back to English. All strings live in Fluent catalogs. Error details that come from the OS or a library stay in English, as in the log.
 - Times are shown in 24-hour format in French and 12-hour format in English.
 
 ## 5. Todoist integration
@@ -257,8 +257,8 @@ All crates use edition 2024 and `publish = false`. The Rust version is pinned in
 | Keyring             | `keyring-core`, `windows-native-keyring-store`, `zbus-secret-service-keyring-store` (tokio, Rust crypto) |
 | Autostart           | `auto-launch`                                                                                            |
 | Single instance     | `tokio::net`: a named pipe on Windows, an abstract Unix socket on Linux                                  |
-| i18n                | Fluent (`fluent-bundle`) with `sys-locale`                                                               |
-| OS theme            | `dark-light`                                                                                             |
+| i18n                | Fluent (`fluent-bundle`, `unic-langid`) with `sys-locale`                                                |
+| OS theme            | `dark-light`, without its default features                                                               |
 | Paths               | `directories`                                                                                            |
 | Logging             | `tracing`, `tracing-subscriber`, `tracing-appender`                                                      |
 | Tests               | `wiremock`, `tokio` test runtime                                                                         |
@@ -424,7 +424,7 @@ License: MIT OR Apache-2.0.
 - Windows frame (window spike, Windows 11 build 26300, AMD Radeon 780M, monitors at 100 % and 125 %): egui asks winit for its undecorated shadow, so winit keeps `WS_CAPTION` and a 1 px non-client strip at the top, which Windows 11 turns into a shadow, a 1 px border and rounded corners around the transparent margin. The application subclasses its windows to keep `WS_CAPTION` off and the whole window as client area, without a classic title bar repainted on deactivation, removes the DWM border and keeps the corners square, before the first frame is presented. Turning off DWM non-client rendering instead paints a classic title bar.
 - Renderer: on Windows, wgpu picks Vulkan by default, which offers no transparent surface and freezes when the panel opens; GL through wgpu freezes too. wgpu therefore runs on DX12 with DirectComposition presentation, whose swap chain sits over a white GDI surface that the application paints black, which winit's blur-behind turns transparent. glow (OpenGL 3.3 core) needs no such workaround and shows its first frame sooner: 310 to 340 ms against 530 to 720 ms in debug builds. Both renderers pass the Windows checks; the choice is made once X11 is checked.
 - Checked on Windows with both renderers: no taskbar button and no Alt+Tab entry, always on top, manual and OS drag, edge snap on both monitors with the right size across scales, panel placed exactly next to the bubble and closed on a click elsewhere, Esc or a bubble click, soft shadows, clicks through the transparent margin. The panel's first frame takes about 200 ms in debug builds.
-- Fonts on Windows 11: fontique's `system-ui` resolves to Segoe UI (static `SEGOEUI.TTF` and `SEGUISB.TTF`), not to Segoe UI Variable, which is installed too.
+- Fonts on Windows 11: fontique's `system-ui` resolves to Segoe UI (static `SEGOEUI.TTF` and `SEGUISB.TTF`), not to Segoe UI Variable, which is installed too. The application therefore asks for Segoe UI Variable Text by name, and falls back to `system-ui` where it is absent (Windows 10).
 - The quick-add duplicate guard can link the wrong task if the same text was added elsewhere in the same 2-minute window.
 - Label edits replace the whole list: a label change made elsewhere on the same task while a local label edit was queued is lost.
 - Mocked tests cannot detect a change in the Todoist API. A response that no longer matches the expected model stops sync until the application is updated.
