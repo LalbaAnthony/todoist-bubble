@@ -2,7 +2,7 @@
 
 Version 0.1 of the visual design, written on 2026-12-15 with the project owner. It completes `docs/specs.md`, which defines the windows, their layout and their behavior; this document defines how they look.
 
-Code tokens: `crates/app/src/theme.rs`. Every token below exists there under the same name, with a light and a dark value; a change to one is made in both, in the same change. Components use tokens only, never a raw color, size, radius or shadow. The shared components live in `crates/app/src/widgets.rs`; `todoist-bubble --gallery` shows each of them in every state, the first-run and error windows, and every token, in light and dark, in English and French.
+Code tokens: `crates/app/src/theme.rs`. Every token below exists there under the same name, with a light and a dark value; a change to one is made in both, in the same change. Components use tokens only, never a raw color, size, radius or shadow. The shared components live in `crates/app/src/widgets.rs`; `todoist-bubble --gallery` shows each of them in every state, the bubble and the panel in their states, the first-run and error windows, and every token, in light and dark, in English and French; `todoist-bubble --demo` runs the real bubble and panel with sample tasks.
 
 Mockups: the canvas "Bubble for Todoist UI mockups" (`https://claude.ai/artifact/ThczKjvbUTeo1X2BotE8BR`, private to the owner). Mockup icons are hand-drawn stand-ins for the Phosphor icons named below.
 
@@ -102,14 +102,15 @@ Labels are plain text with a tag icon, never colored chips.
 
 Each level combines a tight and a diffuse shadow, tinted with the text color in light mode and black in dark mode. Nothing inside a window has a shadow except menus and dropdowns.
 
-| Token            | Light                                                     | Dark                                                | Applies to                 |
-| ---------------- | --------------------------------------------------------- | --------------------------------------------------- | -------------------------- |
-| `shadow_window`  | `0 1 2 rgba(31,29,27,.10)` + `0 10 28 rgba(31,29,27,.20)` | `0 1 2 rgba(0,0,0,.40)` + `0 10 28 rgba(0,0,0,.50)` | Panel, settings, first run |
-| `shadow_overlay` | `0 1 2 rgba(31,29,27,.10)` + `0 16 40 rgba(31,29,27,.24)` | `0 1 2 rgba(0,0,0,.40)` + `0 16 40 rgba(0,0,0,.55)` | Hotkey overlay             |
-| `shadow_bubble`  | `0 1 2 rgba(31,29,27,.20)` + `0 6 16 rgba(31,29,27,.25)`  | `0 1 2 rgba(0,0,0,.45)` + `0 6 16 rgba(0,0,0,.45)`  | Bubble                     |
-| `shadow_menu`    | `0 1 2 rgba(31,29,27,.10)` + `0 8 20 rgba(31,29,27,.18)`  | `0 1 2 rgba(0,0,0,.40)` + `0 8 20 rgba(0,0,0,.50)`  | Dropdowns drawn by the app |
+| Token                 | Light                                                     | Dark                                                | Applies to                          |
+| --------------------- | --------------------------------------------------------- | --------------------------------------------------- | ----------------------------------- |
+| `shadow_window`       | `0 1 2 rgba(31,29,27,.10)` + `0 10 28 rgba(31,29,27,.20)` | `0 1 2 rgba(0,0,0,.40)` + `0 10 28 rgba(0,0,0,.50)` | Panel, settings, first run          |
+| `shadow_overlay`      | `0 1 2 rgba(31,29,27,.10)` + `0 16 40 rgba(31,29,27,.24)` | `0 1 2 rgba(0,0,0,.40)` + `0 16 40 rgba(0,0,0,.55)` | Hotkey overlay                      |
+| `shadow_bubble`       | `0 1 2 rgba(31,29,27,.20)` + `0 6 16 rgba(31,29,27,.25)`  | `0 1 2 rgba(0,0,0,.45)` + `0 6 16 rgba(0,0,0,.45)`  | Bubble                              |
+| `shadow_bubble_hover` | `0 1 2 rgba(31,29,27,.24)` + `0 8 20 rgba(31,29,27,.32)`  | `0 1 2 rgba(0,0,0,.50)` + `0 8 20 rgba(0,0,0,.55)`  | Bubble under the pointer or dragged |
+| `shadow_menu`         | `0 1 2 rgba(31,29,27,.10)` + `0 8 20 rgba(31,29,27,.18)`  | `0 1 2 rgba(0,0,0,.40)` + `0 8 20 rgba(0,0,0,.50)`  | Dropdowns drawn by the app          |
 
-Implementation notes: egui's `Frame` takes a single `Shadow`, so the second layer is painted separately. A shadow outside a borderless window needs a transparent margin around it: 24 px around the bubble disc and 40 px around the panel hold `shadow_bubble` and `shadow_window`. On Windows, clicks in that margin reach the window below because mouse passthrough is toggled from the pointer position, and the window frame is removed so that nothing outlines the margin (`docs/specs.md`, section 11). Checked on Windows in the window spike; X11 is still to check.
+Implementation notes: egui's `Frame` takes a single `Shadow`, so the second layer is painted separately. A shadow outside a borderless window needs a transparent margin around it: 24 px around the bubble disc and 40 px around the panel hold `shadow_bubble_hover` and `shadow_window`. On Windows, clicks in that margin reach the window below because mouse passthrough is toggled from the pointer position, and the window frame is removed so that nothing outlines the margin (`docs/specs.md`, section 11). Checked on Windows in the window spike; X11 is still to check.
 
 ## Motion
 
@@ -122,42 +123,45 @@ Motion only answers a user action; nothing moves on its own.
 | Task completed                | Strike-through and muted title for 1.5 s, then the row collapses in 120 ms   |
 | Tab switch, hover, menus      | Instant                                                                      |
 
-When the OS turns animations off (Windows "Animation effects", GNOME "Animations"), every transition is instant; the 1.5 s strike-through stays, since it is feedback, not animation.
+When the OS turns animations off (Windows "Animation effects", GNOME "Animations"), every transition is instant; the 1.5 s strike-through stays, since it is feedback, not animation. The setting is read once at startup (`docs/specs.md`, section 4.13).
+
+The panel scales from the middle of its edge facing the bubble, at the bubble's height; its window opens and closes at once, only its content moves. Tokens: `motion_open`, `motion_close` and `motion_open_scale`.
 
 ## Icons
 
-Phosphor, regular weight, through the `egui-phosphor` crate. Default size 16 px; 12 to 13 px in meta lines; 14 px in the footer; always in the text color of their context.
+Phosphor, regular weight, through the `egui-phosphor` crate. Default size 16 px; in meta lines 13 px for the date, time and recurring icons, `space_2` from their text, and 12 px for the label, parent and project icons, `space_1` from their text; 14 px in the footer; always in the text color of their context.
 
-| Use                            | Phosphor icon                                     |
-| ------------------------------ | ------------------------------------------------- |
-| Quick-add                      | `Plus`                                            |
-| Due date, date picker          | `CalendarBlank`                                   |
-| Time (Upcoming rows)           | `Clock`                                           |
-| Recurring                      | `Repeat`                                          |
-| Label                          | `Tag`                                             |
-| Project                        | `Hash`                                            |
-| Parent task hint               | `ArrowElbowDownRight`                             |
-| Settings                       | `SlidersHorizontal`                               |
-| Synced, offline                | `CloudCheck`, `CloudSlash`                        |
-| Pending change                 | `ArrowsClockwise`                                 |
-| Failed change                  | `Warning`                                         |
-| Priority                       | `Flag` (filled for p1 to p3, outline for p4)      |
-| Back, dropdowns, close, checks | `CaretLeft`, `CaretDown`, `CaretUp`, `X`, `Check` |
+| Use                                 | Phosphor icon                                     |
+| ----------------------------------- | ------------------------------------------------- |
+| Quick-add                           | `Plus`                                            |
+| Due date, date picker               | `CalendarBlank`                                   |
+| Time (Upcoming rows)                | `Clock`                                           |
+| Recurring                           | `Repeat`                                          |
+| Label                               | `Tag`                                             |
+| Project                             | `Hash`                                            |
+| Parent task hint                    | `ArrowElbowDownRight`                             |
+| Settings                            | `SlidersHorizontal`                               |
+| Synced, offline, never synced       | `CloudCheck`, `CloudSlash`, `CloudSlash`          |
+| Pending change, syncing             | `ArrowsClockwise`                                 |
+| Failed change, authentication error | `Warning`                                         |
+| Priority                            | `Flag` (filled for p1 to p3, outline for p4)      |
+| Back, dropdowns, close, checks      | `CaretLeft`, `CaretDown`, `CaretUp`, `X`, `Check` |
 
 The application mark is our own: a rounded check with a small dot, in `on_accent` on an `accent` disc. It is the bubble, the tray icon and the window icon. It never resembles the Todoist logo.
 
 ## Components
 
-- Bubble: `accent` disc of 40, 52 or 64 px with the application mark; badge on its top-right edge, `badge` with a 2 px ring in `surface`, `99+` above 99; status dot of 14 px at its bottom-right with the same ring.
+- Bubble: `accent` disc of 40, 52 or 64 px with the application mark at half its diameter (`bubble_mark_ratio`); badge on its top-right edge, `badge` with a 2 px ring in `surface` (`mark_ring_width`), `99+` above 99, 20, 22 or 24 px high for S, M and L (`badge_height_s`, `badge_height_m`, `badge_height_l`) with `space_3` side padding, sticking out 3 px from the disc's bounding square (`badge_offset`); status dot of 14 px (`status_dot_size`) at its bottom-right with the same ring, sticking out 1 px (`status_dot_offset`). Hover: pointing-hand cursor and `shadow_bubble_hover`, kept while dragged. Pressed: the disc darkened 4% toward black (`bubble_pressed_darken`).
 - Tray icon: the application mark on a 16 px disc, with a 10 px status dot when offline or when changes failed. The tray menu and the bubble menu are native OS menus: only their content and order are ours.
 - Quick-add input: `surface_sunken` field with a `Plus` icon; focus ring 2 px in `accent`. Its label is hidden but present for screen readers; the placeholder shows an example, never the label.
-- Tabs: semibold labels with a muted count; the active tab has `text` color and a 2 px `accent` underline.
+- Panel: `surface` with `radius_window`, a `hairline` border and `shadow_window`. A 5 px band inside its visible edges resizes it (`resize_band`), with the matching resize cursor; the corners take 15 px of each edge.
+- Tabs: semibold labels with a muted count, a pointing-hand cursor on hover; the active tab has `text` color and a 2 px `accent` underline (`tab_underline`). Before the first lists arrive, the tabs show no count.
 - Section header: `type_section` name followed by the date in `type_meta`, baseline-aligned.
-- Task row: checkbox, then the title on one line with ellipsis, then the meta line: date or time in its date color, recurring icon, labels, parent hint, and the project pushed to the right. Hairline below. Hover: `surface_sunken`. Keyboard selection: 2 px `accent` outline inside the row, with `radius_control`.
+- Task row: checkbox, a 1.5 px ring (`checkbox_ring_width`), then the title on one line with ellipsis, then the meta line: date or time in its date color, recurring icon, labels, parent hint, and the project pushed to the right. Overdue rows show `Yesterday` or the date in `date_overdue` with `CalendarBlank`; Today rows the time in `date_today` with `CalendarBlank`; Upcoming rows the time with `Clock`, in `date_tomorrow` for tomorrow and `date_week` after. When the meta line is too narrow, the parent hint is shortened with an ellipsis down to 48 px, then dropped, then the labels go from the last one. Hairline below. Hover: `surface_sunken`. Keyboard selection: 2 px `accent` outline inside the row, with `radius_control`.
 - Pending task (offline quick-add): dashed `priority_4` ring, raw text in `text_muted`, meta line "Not parsed yet" with `ArrowsClockwise`.
 - Inline editor: the row expands into a `surface_sunken` block with labelled fields in this order: Title, Description, then a two-column grid of Due date (text field with a calendar button), Priority (four segmented buttons with colored flags), Project (dropdown), Labels (dropdown of existing labels with checkboxes). Bottom line: the key hint "Enter saves, Esc cancels" on the left, Cancel and Save on the right.
-- Empty states: an Upcoming day with no task shows "Nothing due" under its header. An empty Today tab shows "Nothing left for today." with a "See upcoming tasks" button.
-- Footer: sync status on the left (`CloudCheck` "Synced at …", `CloudSlash` "Offline, N changes queued"); the "N failed changes" entry in `date_tomorrow` with `Warning`; settings button on the right.
+- Empty states: an Upcoming day with no task shows "Nothing due" in `type_control` and `text_muted` under its header. An empty Today tab shows "Nothing left for today." in `text_muted`, centered 40 px below the tabs (`empty_state_padding_y`), with a secondary "See upcoming tasks" button under it.
+- Footer: a `hairline` above, the sync status on the left in `type_meta` and `text_muted`: `CloudCheck` "Synced at …", `ArrowsClockwise` "Syncing…", `CloudSlash` "Offline" or "Offline, N changes queued", `CloudSlash` "Not synced yet", and `Warning` in `status_failed` "Authentication error"; the "N failed changes" entry in `date_tomorrow` with `Warning`; settings button on the right.
 - Failed changes list: replaces tabs and list; a back button and the title "Failed changes" with a count; each entry shows the kind of change, the task, the error with a `Warning` icon, then Discard on the left in `danger` and Retry on the right.
 - Settings rows: label on the left, control (switch, segmented control, dropdown) on the right, hairline below. Destructive actions are text buttons in `danger`, on their own row.
 - Buttons: 32 px high (28 px compact), 12 px side padding, `type_section` label, `radius_control`, as wide as their label. Primary: `accent` fill, `on_accent` label, one per window at most. Secondary: `surface_sunken` fill with a 1 px `border_control` border, `text` label.
