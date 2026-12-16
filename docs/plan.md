@@ -123,14 +123,16 @@ Until lot 5, the spike bubble and its diagnostic panel stand in for the UI once 
 
 Goal: everything `docs/design.md` defines, available to the windows.
 
-- [ ] `crates/app/src/theme.rs`: every token, light and dark.
-- [ ] OS theme detection and override.
-- [ ] System font loading, regular and semibold, with fallbacks.
-- [ ] Phosphor icons through `egui-phosphor`.
-- [ ] Fluent catalogs in English and French, locale detection and override.
-- [ ] Shared widgets: primary and secondary buttons, field, switch, segmented control, dropdown.
+- [x] `crates/app/src/theme.rs`: every token, light and dark.
+- [x] OS theme detection and override.
+- [x] System font loading, regular and semibold, with fallbacks.
+- [x] Phosphor icons through `egui-phosphor`.
+- [x] Fluent catalogs in English and French, locale detection and override.
+- [x] Shared widgets: primary and secondary buttons, field, switch, segmented control, dropdown.
 
 Done when: the first-run window uses the tokens, in light and dark, in English and French, on Windows and Linux.
+
+`todoist-bubble --gallery` shows every shared widget in each state, the first-run and error windows and every token, with Light/Dark and English/Français switches, without settings, keyring or sync. It is the check of this lot, and stays as a developer tool for the next ones.
 
 ## Lot 5: read-only panel
 
