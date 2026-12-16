@@ -1,22 +1,22 @@
-//! The windows of a normal launch (docs/plan.md, lot 4a). The root viewport is the spike bubble,
-//! the placeholder of lot 5, hidden until a token is accepted. The dialog window is a deferred
-//! viewport, so it keeps its own frame rate while the root is hidden: it asks for the token at
-//! first run and after Todoist refuses the stored one, and shows a keyring error.
+//! The windows of a normal launch. The root viewport is the bubble, with its panel (docs/plan.md,
+//! lot 5), hidden until a token is accepted. The dialog window is a deferred viewport, so it keeps
+//! its own frame rate while the root is hidden: it asks for the token at first run and after
+//! Todoist refuses the stored one, and shows a keyring error.
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Instant;
 
-use bubble_core::{Auth, Command, EngineHandle, Event, Settings};
+use bubble_core::{Auth, BubbleSize, Command, EngineHandle, Event, Settings};
 use eframe::egui::{self, Color32, FontDefinitions, ViewportBuilder, ViewportCommand, ViewportId};
 use tracing::{debug, error, info, warn};
 
-use crate::app::SpikeApp;
 use crate::dialog::{Action, Content, Dialog, ErrorText, SignInForm};
 use crate::fonts;
 use crate::i18n::{self, I18n, Locale};
-use crate::platform::Platform;
+use crate::overlay::{self, Overlay};
+use crate::platform::{self, Platform};
 use crate::theme::{self, Mode};
+use crate::ui_state::UiState;
 
 const APP_NAME: &str = "Bubble for Todoist";
 
@@ -56,27 +56,27 @@ impl Look {
     }
 }
 
+/// What the bubble starts with: its size from the settings, and the UI state saved in the cache.
+pub struct BubbleStart {
+    pub size: BubbleSize,
+    pub state: UiState,
+}
+
 /// Runs the windows until the app quits.
 pub fn run(
-    started: Instant,
     engine: EngineHandle,
     show_requests: Receiver<()>,
     repaint: Repaint,
     look: Look,
+    bubble: BubbleStart,
 ) -> eframe::Result {
     let system_fonts = fonts::load();
     for line in &system_fonts.report {
         debug!("fonts: {line}");
     }
-    let window_size = egui::Vec2::splat(theme::BUBBLE_DISC_M + 2.0 * theme::BUBBLE_MARGIN);
-    let root = ViewportBuilder::default()
-        .with_title("Bubble for Todoist (window spike)")
-        .with_inner_size(window_size)
-        .with_decorations(false)
-        .with_transparent(true)
-        .with_always_on_top()
-        .with_taskbar(false)
-        .with_resizable(false);
+    let animations = platform::animations_enabled();
+    info!("animations {}", if animations { "on" } else { "off" });
+    let root = overlay::root_builder(bubble.size);
     eframe::run_native(
         APP_NAME,
         crate::native_options(root),
@@ -87,11 +87,17 @@ pub fn run(
                 look.mode,
             );
             repaint.set(&creation_context.egui_ctx);
+            let overlay = Overlay::new(
+                Platform::new(),
+                I18n::new(look.locale),
+                bubble.size,
+                animations,
+                bubble.state,
+            );
             Ok(Box::new(RuntimeApp::new(
-                started,
                 engine,
                 show_requests,
-                system_fonts.report,
+                overlay,
                 I18n::new(look.locale),
             )))
         }),
@@ -138,7 +144,7 @@ struct DialogState {
 }
 
 struct RuntimeApp {
-    spike: SpikeApp,
+    overlay: Overlay,
     engine: EngineHandle,
     show_requests: Receiver<()>,
     dialog: Arc<Mutex<DialogState>>,
@@ -153,10 +159,9 @@ struct RuntimeApp {
 
 impl RuntimeApp {
     fn new(
-        started: Instant,
         engine: EngineHandle,
         show_requests: Receiver<()>,
-        font_report: Vec<String>,
+        overlay: Overlay,
         i18n: I18n,
     ) -> Self {
         let auth = engine.snapshots.borrow().auth;
@@ -167,7 +172,7 @@ impl RuntimeApp {
         let dialog =
             (auth == Auth::SignedOut).then(|| Dialog::new(Content::SignIn(SignInForm::default())));
         Self {
-            spike: SpikeApp::new(started, Platform::new(), font_report, false),
+            overlay,
             engine,
             show_requests,
             dialog: Arc::new(Mutex::new(DialogState {
@@ -211,6 +216,16 @@ impl RuntimeApp {
     }
 
     fn on_event(&mut self, ctx: &egui::Context, event: Event) {
+        if let Event::Lists(lists) = event {
+            debug!(
+                "engine event: lists of {} ({} overdue, {} today)",
+                lists.day,
+                lists.today.overdue.len(),
+                lists.today.today.len()
+            );
+            self.overlay.set_lists(lists);
+            return;
+        }
         debug!("engine event: {event:?}");
         let mut state = lock(&self.dialog);
         match event {
@@ -248,8 +263,21 @@ impl RuntimeApp {
                     wake_root(ctx);
                 }
             }
-            // Sent only when asked for, and no window asks for them yet.
+            // Handled above, without the dialog's lock.
             Event::Lists(_) => {}
+        }
+    }
+
+    /// Sends what the overlay asked of the engine.
+    fn send_overlay_commands(&mut self) {
+        for command in self.overlay.take_commands() {
+            if self.engine.commands.send(command).is_err() {
+                if !self.engine_stopped {
+                    self.engine_stopped = true;
+                    error!("the sync engine stopped");
+                }
+                return;
+            }
         }
     }
 
@@ -285,7 +313,7 @@ impl RuntimeApp {
             if lock(&self.dialog).dialog.is_some() {
                 ctx.send_viewport_cmd_to(dialog_id(), ViewportCommand::Focus);
             } else if self.signed_in {
-                self.spike.request_panel();
+                self.overlay.request_panel();
                 wake_root(ctx);
             }
         }
@@ -331,9 +359,10 @@ impl eframe::App for RuntimeApp {
         self.handle_engine_events(ctx);
         self.handle_dialog_actions(ctx);
         self.handle_show_requests(ctx);
+        self.send_overlay_commands();
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.root_frames += 1;
         if self.root_frames == 1 {
@@ -350,7 +379,9 @@ impl eframe::App for RuntimeApp {
             self.root_visible = Some(self.signed_in);
         }
         if self.signed_in {
-            self.spike.ui(ui, frame);
+            let snapshot = self.engine.snapshots.borrow().clone();
+            self.overlay.ui(ui, &snapshot);
+            self.send_overlay_commands();
         }
         self.show_dialog(&ctx);
     }

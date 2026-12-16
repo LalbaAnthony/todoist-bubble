@@ -5,7 +5,7 @@ use std::fs;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bubble_core::{Engine, EngineConfig, Notify, Settings, SettingsError, Store};
 use tokio::runtime::Runtime;
@@ -16,12 +16,13 @@ use crate::logging::{self, LogGuard};
 use crate::paths::Paths;
 use crate::single_instance::{self, Instance, Listener};
 use crate::token_store::TokenStore;
-use crate::ui::{self, Look, Repaint};
+use crate::ui::{self, BubbleStart, Look, Repaint};
+use crate::ui_state::UiState;
 
 /// How long the app waits for the engine to stop when it quits.
 const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub fn run(started: Instant) -> ExitCode {
+pub fn run() -> ExitCode {
     // Until the settings are read, the windows follow the OS theme and language.
     let paths = match Paths::from_os() {
         Ok(paths) => paths,
@@ -114,6 +115,10 @@ pub fn run(started: Instant) -> ExitCode {
         Ok(store) => store,
         Err(err) => return fail(ErrorText::other(err), look),
     };
+    let bubble = BubbleStart {
+        size: loaded.settings.bubble_size,
+        state: UiState::load(&store),
+    };
     let repaint = Repaint::default();
     let notify: Notify = {
         let repaint = repaint.clone();
@@ -151,7 +156,7 @@ pub fn run(started: Instant) -> ExitCode {
         }
     };
 
-    let result = ui::run(started, handle, show_requests, repaint, look);
+    let result = ui::run(handle, show_requests, repaint, look, bubble);
     engine_thread.wait();
     match result {
         Ok(()) => {

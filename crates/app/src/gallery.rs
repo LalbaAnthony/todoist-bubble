@@ -366,9 +366,7 @@ impl Gallery {
             .show(ui, |ui| {
                 for msg in Msg::ALL {
                     ui.label(theme::TYPE_META.rich(msg.id(), color.text_muted));
-                    let text = self
-                        .i18n
-                        .text_with(msg, &[("error", "timeout"), ("path", "settings.toml")]);
+                    let text = self.i18n.text_args(msg, &Msg::sample_args());
                     ui.label(theme::TYPE_CONTROL.rich(text, color.text));
                     ui.end_row();
                 }

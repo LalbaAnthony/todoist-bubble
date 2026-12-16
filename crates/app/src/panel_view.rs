@@ -1,0 +1,1123 @@
+//! The panel's content (docs/specs.md, sections 4.3, 4.5 and 4.12; docs/design.md, Components):
+//! the tabs, the lists and the footer, drawn in the visible frame of the panel window. Lot 5 is
+//! read-only: the quick-add input, the checkbox action, the row hover and the settings button come
+//! with their lots.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bubble_core::{Auth, Lists, Snapshot, TaskRow};
+use chrono::{DateTime, Days, NaiveDate};
+use chrono_tz::Tz;
+use eframe::egui::{
+    Align, Color32, CursorIcon, FontId, Galley, Layout, Painter, Pos2, Rect, ScrollArea, Sense,
+    Stroke, Ui, UiBuilder, Vec2, text::LayoutJob, text::TextWrapping,
+};
+use todoist_api::Priority;
+
+use crate::format;
+use crate::i18n::{I18n, Msg};
+use crate::theme::{
+    BORDER_WIDTH, CHECKBOX_RING_WIDTH, CHECKBOX_SIZE, EMPTY_STATE_PADDING_Y, FOOTER_HEIGHT,
+    ICON_SIZE_FOOTER, ICON_SIZE_META, ICON_SIZE_META_SMALL, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
+    SPACE_5, SPACE_6, SPACE_7, SPACE_9, TAB_BAR_HEIGHT, TAB_UNDERLINE, TYPE_CONTROL, TYPE_META,
+    TYPE_SECTION, TYPE_TASK, Tokens,
+};
+use crate::ui_state::Tab;
+use crate::widgets::{self, Button, icon};
+
+/// A sync shorter than this does not show in the footer.
+pub const SYNCING_SHOWN_AFTER: Duration = Duration::from_secs(1);
+
+/// What the footer says (docs/specs.md, section 4.12).
+#[derive(Clone, Debug, PartialEq)]
+pub enum FooterStatus {
+    /// The last sync, in the account timezone.
+    Synced(DateTime<Tz>),
+    Syncing,
+    Offline,
+    AuthError,
+    NotSynced,
+}
+
+/// The footer for `snapshot`; `syncing_for` is how long the running sync has taken.
+pub fn footer_status(
+    snapshot: &Snapshot,
+    syncing_for: Option<Duration>,
+    timezone: Tz,
+) -> FooterStatus {
+    if snapshot.auth == Auth::Refused {
+        return FooterStatus::AuthError;
+    }
+    if syncing_for.is_some_and(|elapsed| elapsed >= SYNCING_SHOWN_AFTER) {
+        return FooterStatus::Syncing;
+    }
+    if snapshot.offline {
+        return FooterStatus::Offline;
+    }
+    match snapshot.last_synced_at {
+        Some(at) => FooterStatus::Synced(at.with_timezone(&timezone)),
+        None => FooterStatus::NotSynced,
+    }
+}
+
+/// Where a row is, which sets how its date shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowKind {
+    Overdue,
+    Today,
+    Tomorrow,
+    Week,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DateTone {
+    Overdue,
+    Today,
+    Tomorrow,
+    Week,
+}
+
+impl DateTone {
+    fn color(self, tokens: &Tokens) -> Color32 {
+        match self {
+            Self::Overdue => tokens.color.date_overdue,
+            Self::Today => tokens.color.date_today,
+            Self::Tomorrow => tokens.color.date_tomorrow,
+            Self::Week => tokens.color.date_week,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DateLabel {
+    pub icon: &'static str,
+    pub text: String,
+    pub tone: DateTone,
+}
+
+/// One task row, ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowView {
+    pub title: String,
+    pub priority: Priority,
+    pub date: Option<DateLabel>,
+    pub recurring: bool,
+    pub labels: Vec<String>,
+    pub parent: Option<String>,
+    pub project: Option<String>,
+}
+
+impl RowView {
+    /// `today` is the account's day the lists were computed for.
+    fn new(task: &TaskRow, kind: RowKind, today: NaiveDate, i18n: &I18n) -> Self {
+        let date = task.due.as_ref().and_then(|due| match kind {
+            // Overdue tasks show their day only, never their time (lot 5 decision).
+            RowKind::Overdue => {
+                let yesterday = today.checked_sub_days(Days::new(1));
+                let text = if Some(due.day) == yesterday {
+                    i18n.text(Msg::DayYesterday)
+                } else {
+                    format::day_month(i18n, due.day)
+                };
+                Some(DateLabel {
+                    icon: icon::CALENDAR_BLANK,
+                    text,
+                    tone: DateTone::Overdue,
+                })
+            }
+            RowKind::Today => due.time.map(|time| DateLabel {
+                icon: icon::CALENDAR_BLANK,
+                text: format::time(i18n, time),
+                tone: DateTone::Today,
+            }),
+            RowKind::Tomorrow | RowKind::Week => due.time.map(|time| DateLabel {
+                icon: icon::CLOCK,
+                text: format::time(i18n, time),
+                tone: if kind == RowKind::Tomorrow {
+                    DateTone::Tomorrow
+                } else {
+                    DateTone::Week
+                },
+            }),
+        });
+        Self {
+            title: task.content.clone(),
+            priority: task.priority,
+            date,
+            recurring: task.due.as_ref().is_some_and(|due| due.is_recurring),
+            labels: task.labels.clone(),
+            parent: task.parent_content.clone(),
+            project: task.project_name.clone(),
+        }
+    }
+}
+
+/// One line of a list.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Block {
+    Header { name: String, date: Option<String> },
+    NothingDue,
+    AllClear,
+    Row(RowView),
+}
+
+/// Both tabs ready to draw, built once per `Lists` from the engine.
+pub struct PanelData {
+    pub lists: Arc<Lists>,
+    today: Vec<Block>,
+    upcoming: Vec<Block>,
+    today_count: usize,
+    upcoming_count: usize,
+}
+
+impl PanelData {
+    pub fn new(lists: Arc<Lists>, i18n: &I18n) -> Self {
+        let day = lists.day;
+        let mut today = Vec::new();
+        let view = &lists.today;
+        if !view.overdue.is_empty() {
+            today.push(Block::Header {
+                name: i18n.text(Msg::SectionOverdue),
+                date: None,
+            });
+            today.extend(
+                view.overdue
+                    .iter()
+                    .map(|task| Block::Row(RowView::new(task, RowKind::Overdue, day, i18n))),
+            );
+        }
+        if !view.today.is_empty() {
+            today.push(Block::Header {
+                name: i18n.text(Msg::SectionToday),
+                date: Some(format::weekday_day_month(i18n, day)),
+            });
+            today.extend(
+                view.today
+                    .iter()
+                    .map(|task| Block::Row(RowView::new(task, RowKind::Today, day, i18n))),
+            );
+        }
+        if today.is_empty() {
+            today.push(Block::AllClear);
+        }
+
+        let mut upcoming = Vec::new();
+        for (index, entry) in lists.upcoming.iter().enumerate() {
+            let (name, date, kind) = if index == 0 {
+                (
+                    i18n.text(Msg::DayTomorrow),
+                    format::weekday_day_month(i18n, entry.day),
+                    RowKind::Tomorrow,
+                )
+            } else {
+                (
+                    format::weekday(i18n, entry.day),
+                    format::day_month(i18n, entry.day),
+                    RowKind::Week,
+                )
+            };
+            upcoming.push(Block::Header {
+                name,
+                date: Some(date),
+            });
+            if entry.tasks.is_empty() {
+                upcoming.push(Block::NothingDue);
+            }
+            upcoming.extend(
+                entry
+                    .tasks
+                    .iter()
+                    .map(|task| Block::Row(RowView::new(task, kind, day, i18n))),
+            );
+        }
+
+        let today_count = view.overdue.len() + view.today.len();
+        let upcoming_count = lists.upcoming.iter().map(|entry| entry.tasks.len()).sum();
+        Self {
+            lists,
+            today,
+            upcoming,
+            today_count,
+            upcoming_count,
+        }
+    }
+
+    fn blocks(&self, tab: Tab) -> &[Block] {
+        match tab {
+            Tab::Today => &self.today,
+            Tab::Upcoming => &self.upcoming,
+        }
+    }
+
+    fn count(&self, tab: Tab) -> usize {
+        match tab {
+            Tab::Today => self.today_count,
+            Tab::Upcoming => self.upcoming_count,
+        }
+    }
+}
+
+/// What the meta line shows when it is too narrow: the project stays whole, the parent hint is
+/// truncated then dropped, then the labels from the last one (lot 5 decision).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MetaFit {
+    labels: usize,
+    parent: ParentFit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ParentFit {
+    None,
+    Whole,
+    Truncated(f32),
+}
+
+/// The widths of the meta line's items, each with its icon.
+struct MetaWidths<'a> {
+    /// The date and the recurring mark, always shown.
+    fixed: &'a [f32],
+    labels: &'a [f32],
+    parent: Option<f32>,
+    project: Option<f32>,
+}
+
+/// The narrowest a truncated parent hint gets before it is dropped.
+const PARENT_MIN_WIDTH: f32 = 48.0;
+
+fn fit_meta(available: f32, widths: &MetaWidths<'_>, gap: f32) -> MetaFit {
+    let budget = available - widths.project.map_or(0.0, |project| project + gap);
+    let span = |items: &mut dyn Iterator<Item = f32>| {
+        let (total, count) =
+            items.fold((0.0, 0), |(total, count), width| (total + width, count + 1));
+        total + gap * (count.max(1) - 1) as f32
+    };
+    let fixed = widths.fixed.iter().copied();
+    let all = span(
+        &mut fixed
+            .clone()
+            .chain(widths.labels.iter().copied())
+            .chain(widths.parent),
+    );
+    if all <= budget {
+        return MetaFit {
+            labels: widths.labels.len(),
+            parent: if widths.parent.is_some() {
+                ParentFit::Whole
+            } else {
+                ParentFit::None
+            },
+        };
+    }
+    if let Some(parent) = widths.parent {
+        let room = budget - (all - parent);
+        if room >= PARENT_MIN_WIDTH {
+            return MetaFit {
+                labels: widths.labels.len(),
+                parent: ParentFit::Truncated(room),
+            };
+        }
+    }
+    let mut labels = widths.labels.len();
+    while labels > 0
+        && span(&mut fixed.clone().chain(widths.labels[..labels].iter().copied())) > budget
+    {
+        labels -= 1;
+    }
+    MetaFit {
+        labels,
+        parent: ParentFit::None,
+    }
+}
+
+/// What the user did in the panel this frame.
+#[derive(Default)]
+pub struct PanelOutput {
+    pub tab_changed: bool,
+}
+
+/// Draws the content inside `visible`, the panel's frame, already painted.
+pub fn show(
+    ui: &mut Ui,
+    visible: Rect,
+    data: Option<&PanelData>,
+    tab: &mut Tab,
+    footer: &FooterStatus,
+    i18n: &I18n,
+    scroll_to_top: bool,
+) -> PanelOutput {
+    let mut output = PanelOutput::default();
+    let tabs = Rect::from_min_size(visible.min, Vec2::new(visible.width(), TAB_BAR_HEIGHT));
+    let footer_rect = Rect::from_min_max(
+        Pos2::new(visible.left(), visible.bottom() - FOOTER_HEIGHT),
+        visible.max,
+    );
+    let list = Rect::from_min_max(
+        Pos2::new(visible.left(), tabs.bottom()),
+        Pos2::new(visible.right(), footer_rect.top()),
+    );
+
+    if tab_bar(ui, tabs, data, tab, i18n) {
+        output.tab_changed = true;
+    }
+    paint_footer(ui, footer_rect, footer, i18n);
+
+    let shown = *tab;
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(list)
+            .layout(Layout::top_down(Align::Min)),
+        |ui| {
+            let mut area = ScrollArea::vertical()
+                .id_salt(("panel-list", shown))
+                .auto_shrink(false);
+            if scroll_to_top || output.tab_changed {
+                area = area.vertical_scroll_offset(0.0);
+            }
+            area.show(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let Some(data) = data else {
+                    return;
+                };
+                for block in data.blocks(shown) {
+                    if block_ui(ui, block, i18n) {
+                        *tab = Tab::Upcoming;
+                        output.tab_changed = true;
+                    }
+                }
+            });
+        },
+    );
+    output
+}
+
+/// Returns whether the user picked another tab.
+fn tab_bar(ui: &mut Ui, rect: Rect, data: Option<&PanelData>, tab: &mut Tab, i18n: &I18n) -> bool {
+    let tokens = Tokens::of(ui);
+    let color = &tokens.color;
+    let painter = ui.painter().clone();
+    painter.hline(
+        rect.x_range(),
+        rect.bottom() - BORDER_WIDTH / 2.0,
+        Stroke::new(BORDER_WIDTH, color.hairline),
+    );
+    let mut changed = false;
+    let mut x = rect.left() + SPACE_7;
+    for (value, msg) in [
+        (Tab::Today, Msg::TabToday),
+        (Tab::Upcoming, Msg::TabUpcoming),
+    ] {
+        let active = *tab == value;
+        let label_color = if active { color.text } else { color.text_muted };
+        let label = painter.layout_no_wrap(i18n.text(msg), TYPE_SECTION.font_id(), label_color);
+        let count = data.map(|data| {
+            painter.layout_no_wrap(
+                data.count(value).to_string(),
+                TYPE_CONTROL.font_id(),
+                color.text_muted,
+            )
+        });
+        let width = 2.0 * SPACE_1
+            + label.size().x
+            + count.as_ref().map_or(0.0, |count| SPACE_3 + count.size().x);
+        let button = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(width, rect.height()));
+        let response = ui.interact(
+            button,
+            ui.make_persistent_id(("panel-tab", value)),
+            Sense::click(),
+        );
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if response.clicked() && !active {
+            *tab = value;
+            changed = true;
+        }
+        let label_pos = Pos2::new(x + SPACE_1, button.center().y - label.size().y / 2.0);
+        let label_baseline = label_pos.y + baseline(&label);
+        let label_width = label.size().x;
+        painter.galley(label_pos, label, label_color);
+        if let Some(count) = count {
+            let pos = Pos2::new(
+                label_pos.x + label_width + SPACE_3,
+                label_baseline - baseline(&count),
+            );
+            painter.galley(pos, count, color.text_muted);
+        }
+        if active {
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(button.left(), button.bottom() - TAB_UNDERLINE),
+                    button.right_bottom(),
+                ),
+                0.0,
+                color.accent,
+            );
+        }
+        x += width + SPACE_9;
+    }
+    changed
+}
+
+fn paint_footer(ui: &Ui, rect: Rect, status: &FooterStatus, i18n: &I18n) {
+    let tokens = Tokens::of(ui);
+    let color = &tokens.color;
+    let painter = ui.painter();
+    painter.hline(
+        rect.x_range(),
+        rect.top() + BORDER_WIDTH / 2.0,
+        Stroke::new(BORDER_WIDTH, color.hairline),
+    );
+    let (glyph, icon_color, text) = match status {
+        FooterStatus::Synced(at) => (
+            icon::CLOUD_CHECK,
+            color.text_muted,
+            i18n.text_with(
+                Msg::FooterSynced,
+                &[("time", &format::time(i18n, at.time()))],
+            ),
+        ),
+        FooterStatus::Syncing => (
+            icon::ARROWS_CLOCKWISE,
+            color.text_muted,
+            i18n.text(Msg::FooterSyncing),
+        ),
+        FooterStatus::Offline => (
+            icon::CLOUD_SLASH,
+            color.text_muted,
+            i18n.text(Msg::FooterOffline),
+        ),
+        FooterStatus::AuthError => (
+            icon::WARNING,
+            color.status_failed,
+            i18n.text(Msg::FooterAuthError),
+        ),
+        FooterStatus::NotSynced => (
+            icon::CLOUD_SLASH,
+            color.text_muted,
+            i18n.text(Msg::FooterNotSynced),
+        ),
+    };
+    let icon_center = Pos2::new(
+        rect.left() + SPACE_7 + ICON_SIZE_FOOTER / 2.0,
+        rect.center().y,
+    );
+    widgets::paint_icon(painter, icon_center, glyph, ICON_SIZE_FOOTER, icon_color);
+    let galley = painter.layout_no_wrap(text, TYPE_META.font_id(), color.text_muted);
+    let pos = Pos2::new(
+        icon_center.x + ICON_SIZE_FOOTER / 2.0 + SPACE_3,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    painter.galley(pos, galley, color.text_muted);
+}
+
+/// Draws one block; returns whether its button was clicked.
+fn block_ui(ui: &mut Ui, block: &Block, i18n: &I18n) -> bool {
+    match block {
+        Block::Header { name, date } => {
+            header_ui(ui, name, date.as_deref());
+            false
+        }
+        Block::NothingDue => {
+            let size = Vec2::new(ui.available_width(), TYPE_META.line_height + SPACE_5);
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            let color = Tokens::of(ui).color.text_muted;
+            let galley = ui.painter().layout_no_wrap(
+                i18n.text(Msg::ListNothingDue),
+                TYPE_META.font_id(),
+                color,
+            );
+            let top = rect.top() + (TYPE_META.line_height - galley.size().y) / 2.0;
+            ui.painter()
+                .galley(Pos2::new(rect.left() + SPACE_7, top), galley, color);
+            false
+        }
+        Block::AllClear => all_clear_ui(ui, i18n),
+        Block::Row(row) => {
+            row_ui(ui, row);
+            false
+        }
+    }
+}
+
+fn header_ui(ui: &mut Ui, name: &str, date: Option<&str>) {
+    let size = Vec2::new(
+        ui.available_width(),
+        SPACE_7 + TYPE_SECTION.line_height + SPACE_3,
+    );
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let color = &Tokens::of(ui).color;
+    let painter = ui.painter();
+    let name = painter.layout_no_wrap(name.to_owned(), TYPE_SECTION.font_id(), color.text);
+    let line_top = rect.top() + SPACE_7;
+    let name_pos = Pos2::new(
+        rect.left() + SPACE_7,
+        line_top + (TYPE_SECTION.line_height - name.size().y) / 2.0,
+    );
+    let name_baseline = name_pos.y + baseline(&name);
+    let name_right = name_pos.x + name.size().x;
+    painter.galley(name_pos, name, color.text);
+    if let Some(date) = date {
+        let room = rect.right() - SPACE_7 - (name_right + SPACE_4);
+        let date = truncated(painter, date, TYPE_META.font_id(), color.text_muted, room);
+        let pos = Pos2::new(name_right + SPACE_4, name_baseline - baseline(&date));
+        painter.galley(pos, date, color.text_muted);
+    }
+}
+
+fn all_clear_ui(ui: &mut Ui, i18n: &I18n) -> bool {
+    let button = Button::secondary(i18n.text(Msg::ListSeeUpcoming));
+    let button_size = button.desired_size(ui);
+    let size = Vec2::new(
+        ui.available_width(),
+        2.0 * EMPTY_STATE_PADDING_Y + TYPE_TASK.line_height + SPACE_6 + button_size.y,
+    );
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let color = Tokens::of(ui).color.text_muted;
+    let galley =
+        ui.painter()
+            .layout_no_wrap(i18n.text(Msg::ListAllClear), TYPE_TASK.font_id(), color);
+    let text_top =
+        rect.top() + EMPTY_STATE_PADDING_Y + (TYPE_TASK.line_height - galley.size().y) / 2.0;
+    ui.painter().galley(
+        Pos2::new(rect.center().x - galley.size().x / 2.0, text_top),
+        galley,
+        color,
+    );
+    let button_rect = Rect::from_center_size(
+        Pos2::new(
+            rect.center().x,
+            rect.top()
+                + EMPTY_STATE_PADDING_Y
+                + TYPE_TASK.line_height
+                + SPACE_6
+                + button_size.y / 2.0,
+        ),
+        button_size,
+    );
+    ui.put(button_rect, button).clicked()
+}
+
+fn priority_color(priority: Priority, tokens: &Tokens) -> Color32 {
+    match priority {
+        Priority::P1 => tokens.color.priority_1,
+        Priority::P2 => tokens.color.priority_2,
+        Priority::P3 => tokens.color.priority_3,
+        Priority::P4 => tokens.color.priority_4,
+    }
+}
+
+/// A row's height: padding, title, gap and meta line.
+fn row_height() -> f32 {
+    2.0 * SPACE_4 + TYPE_TASK.line_height + SPACE_1 + TYPE_META.line_height
+}
+
+fn row_ui(ui: &mut Ui, row: &RowView) {
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), row_height()),
+        Sense::hover(),
+    );
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let tokens = Tokens::of(ui);
+    let color = &tokens.color;
+    let painter = ui.painter();
+    let inner = Rect::from_min_max(
+        rect.min + Vec2::new(SPACE_7, SPACE_4),
+        rect.max - Vec2::new(SPACE_7, SPACE_4),
+    );
+
+    let ring = priority_color(row.priority, tokens);
+    let center = Pos2::new(
+        inner.left() + CHECKBOX_SIZE / 2.0,
+        inner.top() + TYPE_TASK.line_height / 2.0,
+    );
+    if row.priority != Priority::P4 {
+        painter.circle_filled(
+            center,
+            CHECKBOX_SIZE / 2.0,
+            ring.gamma_multiply(tokens.checkbox_fill_opacity),
+        );
+    }
+    painter.circle_stroke(
+        center,
+        (CHECKBOX_SIZE - CHECKBOX_RING_WIDTH) / 2.0,
+        Stroke::new(CHECKBOX_RING_WIDTH, ring),
+    );
+
+    let text_left = inner.left() + CHECKBOX_SIZE + SPACE_5;
+    let text_width = (inner.right() - text_left).max(0.0);
+    let title = truncated(
+        painter,
+        &row.title,
+        TYPE_TASK.font_id(),
+        color.text,
+        text_width,
+    );
+    let title_top = inner.top() + (TYPE_TASK.line_height - title.size().y) / 2.0;
+    painter.galley(Pos2::new(text_left, title_top), title, color.text);
+
+    let meta = Rect::from_min_size(
+        Pos2::new(text_left, inner.top() + TYPE_TASK.line_height + SPACE_1),
+        Vec2::new(text_width, TYPE_META.line_height),
+    );
+    paint_meta(painter, meta, row, tokens);
+
+    painter.hline(
+        rect.x_range(),
+        rect.bottom() - BORDER_WIDTH / 2.0,
+        Stroke::new(BORDER_WIDTH, color.hairline),
+    );
+}
+
+/// One item of the meta line: an icon, then its text if any.
+struct MetaItem {
+    glyph: &'static str,
+    icon_size: f32,
+    gap: f32,
+    text: Option<Arc<Galley>>,
+    color: Color32,
+}
+
+impl MetaItem {
+    fn width(&self) -> f32 {
+        self.icon_size
+            + self
+                .text
+                .as_ref()
+                .map_or(0.0, |text| self.gap + text.size().x)
+    }
+
+    /// Paints the item from `left`; returns its right edge.
+    fn paint(self, painter: &Painter, left: f32, center_y: f32) -> f32 {
+        let icon_center = Pos2::new(left + self.icon_size / 2.0, center_y);
+        widgets::paint_icon(painter, icon_center, self.glyph, self.icon_size, self.color);
+        let mut right = left + self.icon_size;
+        if let Some(text) = self.text {
+            let pos = Pos2::new(right + self.gap, center_y - text.size().y / 2.0);
+            right = pos.x + text.size().x;
+            painter.galley(pos, text, self.color);
+        }
+        right
+    }
+}
+
+fn paint_meta(painter: &Painter, rect: Rect, row: &RowView, tokens: &Tokens) {
+    let muted = tokens.color.text_muted;
+    let font = TYPE_META.font_id();
+    let text =
+        |value: &str, color: Color32| painter.layout_no_wrap(value.to_owned(), font.clone(), color);
+    let small = |glyph, value: &str| MetaItem {
+        glyph,
+        icon_size: ICON_SIZE_META_SMALL,
+        gap: SPACE_1,
+        text: Some(text(value, muted)),
+        color: muted,
+    };
+
+    let date_color = row.date.as_ref().map(|date| date.tone.color(tokens));
+    let mut fixed = Vec::new();
+    if let (Some(date), Some(color)) = (&row.date, date_color) {
+        fixed.push(MetaItem {
+            glyph: date.icon,
+            icon_size: ICON_SIZE_META,
+            gap: SPACE_2,
+            text: Some(text(&date.text, color)),
+            color,
+        });
+    }
+    if row.recurring {
+        fixed.push(MetaItem {
+            glyph: icon::REPEAT,
+            icon_size: ICON_SIZE_META,
+            gap: 0.0,
+            text: None,
+            color: date_color.unwrap_or(muted),
+        });
+    }
+    let labels: Vec<MetaItem> = row
+        .labels
+        .iter()
+        .map(|label| small(icon::TAG, label))
+        .collect();
+    let parent = row
+        .parent
+        .as_deref()
+        .map(|parent| small(icon::ARROW_ELBOW_DOWN_RIGHT, parent));
+    let project = row
+        .project
+        .as_deref()
+        .map(|project| small(icon::HASH, project));
+
+    let fixed_widths: Vec<f32> = fixed.iter().map(MetaItem::width).collect();
+    let label_widths: Vec<f32> = labels.iter().map(MetaItem::width).collect();
+    let fit = fit_meta(
+        rect.width(),
+        &MetaWidths {
+            fixed: &fixed_widths,
+            labels: &label_widths,
+            parent: parent.as_ref().map(MetaItem::width),
+            project: project.as_ref().map(MetaItem::width),
+        },
+        SPACE_5,
+    );
+
+    let center_y = rect.center().y;
+    let mut x = rect.left();
+    let mut first = true;
+    let mut next = |item: MetaItem, x: &mut f32| {
+        if !first {
+            *x += SPACE_5;
+        }
+        first = false;
+        *x = item.paint(painter, *x, center_y);
+    };
+    for item in fixed {
+        next(item, &mut x);
+    }
+    for item in labels.into_iter().take(fit.labels) {
+        next(item, &mut x);
+    }
+    match (parent, fit.parent) {
+        (Some(item), ParentFit::Whole) => next(item, &mut x),
+        (Some(item), ParentFit::Truncated(room)) => {
+            let value = row.parent.as_deref().unwrap_or_default();
+            let text_room = room - item.icon_size - item.gap;
+            let shortened = MetaItem {
+                text: Some(truncated(painter, value, font.clone(), muted, text_room)),
+                ..item
+            };
+            next(shortened, &mut x);
+        }
+        _ => {}
+    }
+    if let Some(project) = project {
+        let left = rect.right() - project.width();
+        project.paint(painter, left, center_y);
+    }
+}
+
+/// The text on one line, cut with an ellipsis at `max_width`.
+fn truncated(
+    painter: &Painter,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_width: f32,
+) -> Arc<Galley> {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = TextWrapping::truncate_at_width(max_width.max(0.0));
+    painter.layout_job(job)
+}
+
+/// The distance from the galley's top to its first baseline.
+fn baseline(galley: &Galley) -> f32 {
+    galley
+        .rows
+        .first()
+        .and_then(|row| row.row.glyphs.first().map(|glyph| row.pos.y + glyph.pos.y))
+        .unwrap_or(galley.size().y)
+}
+
+#[cfg(test)]
+mod tests {
+    use bubble_core::{TaskDue, TodayView, UpcomingDay};
+    use chrono::{NaiveTime, TimeZone, Utc};
+    use todoist_api::{DueDate, ProjectId, TaskId};
+
+    use super::*;
+    use crate::i18n::Locale;
+
+    fn day(year: i32, month: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(year, month, day).expect("valid test date")
+    }
+
+    fn task(title: &str, due_day: NaiveDate, time: Option<NaiveTime>) -> TaskRow {
+        TaskRow {
+            id: TaskId::new(title),
+            content: title.to_owned(),
+            description: String::new(),
+            priority: Priority::P2,
+            due: Some(TaskDue {
+                date: DueDate::Date(due_day),
+                day: due_day,
+                time,
+                is_recurring: false,
+                string: String::new(),
+                lang: "en".to_owned(),
+            }),
+            project_id: ProjectId::new("work"),
+            project_name: Some("Work".to_owned()),
+            labels: vec!["code".to_owned()],
+            parent_id: None,
+            parent_content: None,
+            responsible_uid: None,
+        }
+    }
+
+    fn lists(today: TodayView, upcoming: Vec<UpcomingDay>) -> Arc<Lists> {
+        Arc::new(Lists {
+            day: day(2025, 12, 15),
+            timezone: chrono_tz::Europe::Paris,
+            today,
+            upcoming,
+        })
+    }
+
+    fn week(tasks: Vec<(u32, TaskRow)>) -> Vec<UpcomingDay> {
+        (16..=22)
+            .map(|date| UpcomingDay {
+                day: day(2025, 12, date),
+                tasks: tasks
+                    .iter()
+                    .filter(|(on, _)| *on == date)
+                    .map(|(_, task)| task.clone())
+                    .collect(),
+            })
+            .collect()
+    }
+
+    fn snapshot() -> Snapshot {
+        Snapshot {
+            auth: Auth::SignedIn,
+            syncing: false,
+            offline: false,
+            last_synced_at: Some(Utc.with_ymd_and_hms(2025, 12, 15, 13, 32, 0).unwrap()),
+            last_error: None,
+            badge_count: 0,
+        }
+    }
+
+    #[test]
+    fn the_today_tab_has_overdue_then_today_with_dates_as_in_the_mockups() {
+        let english = I18n::new(Locale::English);
+        let half_past_nine = NaiveTime::from_hms_opt(9, 30, 0);
+        let data = PanelData::new(
+            lists(
+                TodayView {
+                    overdue: vec![
+                        task("Expense report", day(2025, 12, 14), half_past_nine),
+                        task("Passport photos", day(2025, 12, 12), None),
+                    ],
+                    today: vec![
+                        task("Review", day(2025, 12, 15), half_past_nine),
+                        task("Plants", day(2025, 12, 15), None),
+                    ],
+                },
+                week(Vec::new()),
+            ),
+            &english,
+        );
+        let blocks = data.blocks(Tab::Today);
+        assert_eq!(
+            blocks[0],
+            Block::Header {
+                name: "Overdue".to_owned(),
+                date: None
+            }
+        );
+        let date = |index: usize| match &blocks[index] {
+            Block::Row(row) => row.date.clone(),
+            other => panic!("not a row: {other:?}"),
+        };
+        assert_eq!(
+            date(1),
+            Some(DateLabel {
+                icon: icon::CALENDAR_BLANK,
+                text: "Yesterday".to_owned(),
+                tone: DateTone::Overdue
+            }),
+            "an overdue task shows its day, not its time"
+        );
+        assert_eq!(date(2).map(|label| label.text), Some("12 Dec".to_owned()));
+        assert_eq!(
+            blocks[3],
+            Block::Header {
+                name: "Today".to_owned(),
+                date: Some("Mon 15 Dec".to_owned())
+            }
+        );
+        assert_eq!(
+            date(4),
+            Some(DateLabel {
+                icon: icon::CALENDAR_BLANK,
+                text: "9:30 AM".to_owned(),
+                tone: DateTone::Today
+            })
+        );
+        assert_eq!(date(5), None, "a full-day task shows no date");
+        assert_eq!(data.count(Tab::Today), 4);
+    }
+
+    #[test]
+    fn an_empty_today_tab_offers_the_upcoming_tab() {
+        let english = I18n::new(Locale::English);
+        let data = PanelData::new(lists(TodayView::default(), week(Vec::new())), &english);
+        assert_eq!(data.blocks(Tab::Today), [Block::AllClear]);
+        assert_eq!(data.count(Tab::Today), 0);
+    }
+
+    #[test]
+    fn the_upcoming_tab_names_its_days_and_keeps_empty_ones() {
+        let french = I18n::new(Locale::French);
+        let two_pm = NaiveTime::from_hms_opt(14, 0, 0);
+        let data = PanelData::new(
+            lists(
+                TodayView::default(),
+                week(vec![
+                    (
+                        16,
+                        task(
+                            "Retro",
+                            day(2025, 12, 16),
+                            NaiveTime::from_hms_opt(10, 0, 0),
+                        ),
+                    ),
+                    (18, task("Demo", day(2025, 12, 18), two_pm)),
+                ]),
+            ),
+            &french,
+        );
+        let blocks = data.blocks(Tab::Upcoming);
+        assert_eq!(
+            blocks[0],
+            Block::Header {
+                name: "Demain".to_owned(),
+                date: Some("mar. 16 déc.".to_owned())
+            }
+        );
+        match &blocks[1] {
+            Block::Row(row) => assert_eq!(
+                row.date,
+                Some(DateLabel {
+                    icon: icon::CLOCK,
+                    text: "10:00".to_owned(),
+                    tone: DateTone::Tomorrow
+                })
+            ),
+            other => panic!("not a row: {other:?}"),
+        }
+        assert_eq!(
+            blocks[2],
+            Block::Header {
+                name: "Mercredi".to_owned(),
+                date: Some("17 déc.".to_owned())
+            }
+        );
+        assert_eq!(blocks[3], Block::NothingDue);
+        match &blocks[5] {
+            Block::Row(row) => {
+                assert_eq!(
+                    row.date.as_ref().map(|date| date.tone),
+                    Some(DateTone::Week)
+                );
+            }
+            other => panic!("not a row: {other:?}"),
+        }
+        assert_eq!(data.count(Tab::Upcoming), 2);
+    }
+
+    #[test]
+    fn the_footer_shows_auth_errors_first_and_short_syncs_not_at_all() {
+        let paris = chrono_tz::Europe::Paris;
+        let synced = snapshot();
+        let at = synced
+            .last_synced_at
+            .expect("a sync time")
+            .with_timezone(&paris);
+        assert_eq!(
+            footer_status(&synced, None, paris),
+            FooterStatus::Synced(at)
+        );
+        assert_eq!(
+            footer_status(&synced, Some(Duration::from_millis(400)), paris),
+            FooterStatus::Synced(at),
+            "a short sync does not show"
+        );
+        assert_eq!(
+            footer_status(&synced, Some(Duration::from_millis(1200)), paris),
+            FooterStatus::Syncing
+        );
+        let offline = Snapshot {
+            offline: true,
+            ..snapshot()
+        };
+        assert_eq!(footer_status(&offline, None, paris), FooterStatus::Offline);
+        let refused = Snapshot {
+            auth: Auth::Refused,
+            offline: true,
+            ..snapshot()
+        };
+        assert_eq!(
+            footer_status(&refused, Some(Duration::from_secs(2)), paris),
+            FooterStatus::AuthError
+        );
+        let never = Snapshot {
+            last_synced_at: None,
+            ..snapshot()
+        };
+        assert_eq!(footer_status(&never, None, paris), FooterStatus::NotSynced);
+    }
+
+    #[test]
+    fn a_narrow_meta_line_truncates_the_parent_then_drops_labels() {
+        let widths = |labels: &'static [f32], parent| MetaWidths {
+            fixed: &[60.0, 13.0],
+            labels,
+            parent,
+            project: Some(50.0),
+        };
+        let gap = 10.0;
+        // Left items: 60 + 13 + 40 + 40 + 80 + 4 gaps = 273; the project takes 50 + a gap.
+        let everything = widths(&[40.0, 40.0], Some(80.0));
+        assert_eq!(
+            fit_meta(400.0, &everything, gap),
+            MetaFit {
+                labels: 2,
+                parent: ParentFit::Whole
+            }
+        );
+        // 320 - 60 leaves 260: the parent gets 260 - 193.
+        assert_eq!(
+            fit_meta(320.0, &everything, gap),
+            MetaFit {
+                labels: 2,
+                parent: ParentFit::Truncated(67.0)
+            }
+        );
+        // 47 points is too narrow for the parent: it goes, both labels stay.
+        assert_eq!(
+            fit_meta(300.0, &everything, gap),
+            MetaFit {
+                labels: 2,
+                parent: ParentFit::None
+            }
+        );
+        // Then the last label goes.
+        assert_eq!(
+            fit_meta(240.0, &everything, gap),
+            MetaFit {
+                labels: 1,
+                parent: ParentFit::None
+            }
+        );
+        assert_eq!(
+            fit_meta(100.0, &everything, gap),
+            MetaFit {
+                labels: 0,
+                parent: ParentFit::None
+            }
+        );
+        assert_eq!(
+            fit_meta(400.0, &widths(&[], None), gap),
+            MetaFit {
+                labels: 0,
+                parent: ParentFit::None
+            }
+        );
+    }
+}

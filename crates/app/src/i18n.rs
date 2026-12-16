@@ -82,10 +82,37 @@ pub enum Msg {
     ErrorSettingsText,
     ErrorStartHeading,
     ErrorEngineStopped,
+    TabToday,
+    TabUpcoming,
+    SectionOverdue,
+    SectionToday,
+    DayYesterday,
+    DayTomorrow,
+    ListNothingDue,
+    ListAllClear,
+    ListSeeUpcoming,
+    /// Takes `time`.
+    FooterSynced,
+    FooterSyncing,
+    FooterOffline,
+    FooterAuthError,
+    FooterNotSynced,
+    /// Takes `day`: `mon` to `sun`.
+    Weekday,
+    /// Takes `day`: `mon` to `sun`.
+    WeekdayShort,
+    /// Takes `month`: `jan` to `dec`.
+    MonthShort,
+    /// Takes `weekday`, `day` (a number) and `month`.
+    DateWeekdayDayMonth,
+    /// Takes `day` (a number) and `month`.
+    DateDayMonth,
+    /// Takes `hour12`, `hour24`, `minute` and `period` (`am` or `pm`).
+    Time,
 }
 
 impl Msg {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 41] = [
         Self::Close,
         Self::Quit,
         Self::SignInHeading,
@@ -107,6 +134,26 @@ impl Msg {
         Self::ErrorSettingsText,
         Self::ErrorStartHeading,
         Self::ErrorEngineStopped,
+        Self::TabToday,
+        Self::TabUpcoming,
+        Self::SectionOverdue,
+        Self::SectionToday,
+        Self::DayYesterday,
+        Self::DayTomorrow,
+        Self::ListNothingDue,
+        Self::ListAllClear,
+        Self::ListSeeUpcoming,
+        Self::FooterSynced,
+        Self::FooterSyncing,
+        Self::FooterOffline,
+        Self::FooterAuthError,
+        Self::FooterNotSynced,
+        Self::Weekday,
+        Self::WeekdayShort,
+        Self::MonthShort,
+        Self::DateWeekdayDayMonth,
+        Self::DateDayMonth,
+        Self::Time,
     ];
 
     pub fn id(self) -> &'static str {
@@ -132,7 +179,43 @@ impl Msg {
             Self::ErrorSettingsText => "error-settings-text",
             Self::ErrorStartHeading => "error-start-heading",
             Self::ErrorEngineStopped => "error-engine-stopped",
+            Self::TabToday => "tab-today",
+            Self::TabUpcoming => "tab-upcoming",
+            Self::SectionOverdue => "section-overdue",
+            Self::SectionToday => "section-today",
+            Self::DayYesterday => "day-yesterday",
+            Self::DayTomorrow => "day-tomorrow",
+            Self::ListNothingDue => "list-nothing-due",
+            Self::ListAllClear => "list-all-clear",
+            Self::ListSeeUpcoming => "list-see-upcoming",
+            Self::FooterSynced => "footer-synced",
+            Self::FooterSyncing => "footer-syncing",
+            Self::FooterOffline => "footer-offline",
+            Self::FooterAuthError => "footer-auth-error",
+            Self::FooterNotSynced => "footer-not-synced",
+            Self::Weekday => "weekday",
+            Self::WeekdayShort => "weekday-short",
+            Self::MonthShort => "month-short",
+            Self::DateWeekdayDayMonth => "date-weekday-day-month",
+            Self::DateDayMonth => "date-day-month",
+            Self::Time => "time",
         }
+    }
+
+    /// A value for every argument of the catalogs, for the gallery and the tests.
+    pub fn sample_args() -> FluentArgs<'static> {
+        let mut args = FluentArgs::new();
+        args.set("error", "timeout");
+        args.set("path", "settings.toml");
+        args.set("time", "2:32 PM");
+        args.set("day", 15);
+        args.set("weekday", "Mon");
+        args.set("month", "dec");
+        args.set("hour12", "2");
+        args.set("hour24", "14");
+        args.set("minute", "32");
+        args.set("period", "pm");
+        args
     }
 
     /// The keyring explanation of this OS.
@@ -192,6 +275,11 @@ impl I18n {
         self.format(msg, Some(&fluent_args))
     }
 
+    /// The message with arguments of any type, such as numbers that select a variant.
+    pub fn text_args(&self, msg: Msg, args: &FluentArgs<'_>) -> String {
+        self.format(msg, Some(args))
+    }
+
     /// The message, or its id when the catalog lacks it: a test keeps both catalogs complete.
     fn format(&self, msg: Msg, args: Option<&FluentArgs<'_>>) -> String {
         let Some(pattern) = self
@@ -225,7 +313,6 @@ mod tests {
 
     use fluent_bundle::FluentResource;
     use fluent_bundle::concurrent::FluentBundle;
-    use fluent_bundle::types::FluentValue;
 
     use super::*;
 
@@ -262,9 +349,7 @@ mod tests {
             bundle
                 .add_resource(FluentResource::try_new(locale.catalog().to_owned()).expect("parses"))
                 .expect("no message is defined twice");
-            let mut args = FluentArgs::new();
-            args.set("error", FluentValue::from("timeout"));
-            args.set("path", FluentValue::from("/tmp/settings.toml"));
+            let args = Msg::sample_args();
             for msg in Msg::ALL {
                 let pattern = bundle
                     .get_message(msg.id())

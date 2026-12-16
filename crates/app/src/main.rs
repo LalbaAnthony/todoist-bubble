@@ -1,19 +1,23 @@
 //! Bubble for Todoist. A normal launch runs the app runtime of docs/plan.md, lot 4a: settings, logs,
-//! single instance, keyring, first-run sign-in and background sync, with the window spike of lot 1
-//! as the placeholder UI. `--spike` runs the window spike alone, as in lot 1, with `--smoke` to open
-//! the panel, save the diagnostic report and quit. `--gallery` shows every shared widget and token,
-//! a developer tool. Neither reads the settings, the keyring or the cache.
+//! single instance, keyring, first-run sign-in and background sync, then the bubble and its panel.
+//! Two developer tools read neither the settings, the keyring nor the cache: `--spike` runs the
+//! window spike of lot 1 alone, with `--smoke` to open the panel, save the diagnostic report and
+//! quit; `--gallery` shows every shared widget and token.
 
 // Release builds use the Windows GUI subsystem: no console window. Debug builds keep the console, so stderr stays visible.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod bubble;
 mod dialog;
 mod fonts;
+mod format;
 mod gallery;
 mod geometry;
 mod i18n;
 mod logging;
+mod overlay;
+mod panel_view;
 mod paths;
 mod platform;
 mod report;
@@ -23,6 +27,7 @@ mod stderr_log;
 mod theme;
 mod token_store;
 mod ui;
+mod ui_state;
 mod widgets;
 
 use std::process::ExitCode;
@@ -65,7 +70,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    runtime::run(started)
+    runtime::run()
 }
 
 /// The window spike of lot 1, without the runtime: it needs no keyring, so the Linux report runs

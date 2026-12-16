@@ -85,6 +85,8 @@ pub struct Shadows {
     pub window: [Shadow; 2],
     pub overlay: [Shadow; 2],
     pub bubble: [Shadow; 2],
+    /// The bubble under the mouse pointer.
+    pub bubble_hover: [Shadow; 2],
     pub menu: [Shadow; 2],
 }
 
@@ -126,6 +128,10 @@ pub const LIGHT: Tokens = Tokens {
         bubble: [
             shadow(1, 2, TINT_LIGHT, 0.20),
             shadow(6, 16, TINT_LIGHT, 0.25),
+        ],
+        bubble_hover: [
+            shadow(1, 2, TINT_LIGHT, 0.24),
+            shadow(8, 20, TINT_LIGHT, 0.32),
         ],
         menu: [
             shadow(1, 2, TINT_LIGHT, 0.10),
@@ -173,6 +179,10 @@ pub const DARK: Tokens = Tokens {
         bubble: [
             shadow(1, 2, TINT_DARK, 0.45),
             shadow(6, 16, TINT_DARK, 0.45),
+        ],
+        bubble_hover: [
+            shadow(1, 2, TINT_DARK, 0.50),
+            shadow(8, 20, TINT_DARK, 0.55),
         ],
         menu: [
             shadow(1, 2, TINT_DARK, 0.40),
@@ -294,6 +304,8 @@ pub const CLOSE_BUTTON_SIZE: f32 = 24.0;
 
 pub const ICON_SIZE: f32 = 16.0;
 pub const ICON_SIZE_META: f32 = 13.0;
+/// Label, parent and project icons of the meta line.
+pub const ICON_SIZE_META_SMALL: f32 = 12.0;
 pub const ICON_SIZE_FOOTER: f32 = 14.0;
 
 pub const BORDER_WIDTH: f32 = 1.0;
@@ -307,6 +319,8 @@ pub const HOVER_MIX: f32 = 0.12;
 pub const PRESSED_MIX: f32 = 0.20;
 /// A disabled control is drawn at this opacity.
 pub const DISABLED_OPACITY: f32 = 0.40;
+/// The pressed bubble: its disc darkened this much.
+pub const BUBBLE_PRESSED_DARKEN: f32 = 0.04;
 
 // Radius.
 
@@ -323,10 +337,31 @@ pub const RADIUS_INNER: u8 = 4;
 pub const BUBBLE_DISC_S: f32 = 40.0;
 pub const BUBBLE_DISC_M: f32 = 52.0;
 pub const BUBBLE_DISC_L: f32 = 64.0;
-/// Transparent margin around the bubble disc, wide enough for `shadow.bubble`.
+/// Transparent margin around the bubble disc, wide enough for `shadow.bubble_hover`.
 pub const BUBBLE_MARGIN: f32 = 24.0;
+/// The application mark is this fraction of the disc diameter.
+pub const BUBBLE_MARK_RATIO: f32 = 0.5;
+/// Badge heights for the sizes S, M and L, ring included.
+pub const BADGE_HEIGHT_S: f32 = 20.0;
+pub const BADGE_HEIGHT_M: f32 = 22.0;
+pub const BADGE_HEIGHT_L: f32 = 24.0;
+pub const BADGE_PADDING_X: f32 = SPACE_3;
+/// How far the badge and the status dot stick out of the disc's bounding square.
+pub const BADGE_OFFSET: f32 = 3.0;
+pub const STATUS_DOT_OFFSET: f32 = 1.0;
+pub const STATUS_DOT_SIZE: f32 = 14.0;
+/// The `surface` ring around the badge and the status dot.
+pub const MARK_RING_WIDTH: f32 = 2.0;
 /// Default panel size (docs/specs.md, section 4.3).
 pub const PANEL_SIZE: [f32; 2] = [380.0, 560.0];
+pub const PANEL_MIN_SIZE: [f32; 2] = [320.0, 400.0];
+/// Width of the band along the panel's edges that resizes it.
+pub const RESIZE_BAND: f32 = 5.0;
+/// The active tab's underline.
+pub const TAB_UNDERLINE: f32 = 2.0;
+pub const CHECKBOX_RING_WIDTH: f32 = 1.5;
+/// Vertical padding of the empty Today tab.
+pub const EMPTY_STATE_PADDING_Y: f32 = 40.0;
 /// Transparent margin around the panel and the dialog windows, wide enough for `shadow.window`.
 pub const WINDOW_MARGIN: f32 = 40.0;
 /// Space between the bubble disc and the panel.
@@ -334,6 +369,13 @@ pub const PANEL_GAP: f32 = SPACE_4;
 /// Width of the first-run and error windows' visible frame (docs/specs.md, section 4.11).
 pub const DIALOG_WIDTH: f32 = 420.0;
 pub const DIALOG_PADDING: f32 = SPACE_10;
+
+// Motion (docs/design.md, Motion), in seconds.
+
+pub const MOTION_OPEN: f32 = 0.120;
+pub const MOTION_CLOSE: f32 = 0.080;
+/// The panel opens from this scale to 1.
+pub const MOTION_OPEN_SCALE: f32 = 0.98;
 
 /// Mixes `from` toward `to` by `amount`, channel by channel in sRGB, alpha kept from `from`.
 pub fn mix(from: Color32, to: Color32, amount: f32) -> Color32 {
@@ -345,6 +387,11 @@ pub fn mix(from: Color32, to: Color32, amount: f32) -> Color32 {
         channel(from.b(), to.b()),
         from.a(),
     )
+}
+
+/// Darkens `color` toward black by `amount`.
+pub fn darken(color: Color32, amount: f32) -> Color32 {
+    mix(color, Color32::BLACK, amount)
 }
 
 /// Sets the light and dark styles from the tokens and picks `mode`.

@@ -43,6 +43,27 @@ use windows_sys::core::BOOL;
 use super::GlobalPointer;
 use crate::geometry::{Monitor, PhysRect};
 
+/// The "Animation effects" setting of Windows.
+pub fn animations_enabled() -> Result<bool, String> {
+    let mut animations: BOOL = 1;
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to the pointer.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut animations as *mut BOOL).cast(),
+            0,
+        )
+    };
+    if ok == 0 {
+        Err(last_error(
+            "SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION)",
+        ))
+    } else {
+        Ok(animations != 0)
+    }
+}
+
 /// The class winit registers for its windows: the bubble and the panel.
 const WINIT_WINDOW_CLASS: &str = "Window Class";
 

@@ -31,3 +31,71 @@ error-settings-heading = Impossible de lire les paramètres
 error-settings-text = Corrigez ou supprimez { $path }, puis relancez Bubble for Todoist.
 error-start-heading = Bubble for Todoist ne peut pas démarrer
 error-engine-stopped = Le moteur de synchronisation s'est arrêté.
+
+## Panneau (docs/specs.md, sections 4.3, 4.5 et 4.12)
+
+tab-today = Aujourd'hui
+tab-upcoming = À venir
+section-overdue = En retard
+section-today = Aujourd'hui
+day-yesterday = Hier
+day-tomorrow = Demain
+list-nothing-due = Rien de prévu
+list-all-clear = Plus rien pour aujourd'hui.
+list-see-upcoming = Voir les tâches à venir
+# $time : l'heure de la dernière synchronisation, formatée par le message time.
+footer-synced = Synchronisé à { $time }
+footer-syncing = Synchronisation…
+footer-offline = Hors ligne
+footer-auth-error = Erreur d'authentification
+footer-not-synced = Pas encore synchronisé
+
+## Dates et heures (docs/specs.md, section 4.13)
+
+# $day : mon, tue, wed, thu, fri, sat ou sun. Noms des sections À venir.
+weekday = { $day ->
+    [mon] Lundi
+    [tue] Mardi
+    [wed] Mercredi
+    [thu] Jeudi
+    [fri] Vendredi
+    [sat] Samedi
+   *[sun] Dimanche
+}
+# $day : comme pour weekday.
+weekday-short = { $day ->
+    [mon] lun.
+    [tue] mar.
+    [wed] mer.
+    [thu] jeu.
+    [fri] ven.
+    [sat] sam.
+   *[sun] dim.
+}
+# $month : jan, feb, mar, apr, may, jun, jul, aug, sep, oct, nov ou dec.
+month-short = { $month ->
+    [jan] janv.
+    [feb] févr.
+    [mar] mars
+    [apr] avr.
+    [may] mai
+    [jun] juin
+    [jul] juil.
+    [aug] août
+    [sep] sept.
+    [oct] oct.
+    [nov] nov.
+   *[dec] déc.
+}
+# Dates des sections Aujourd'hui et Demain : lun. 15 déc. $day : le jour du mois, un nombre ; $weekday et $month : weekday-short et month-short.
+date-weekday-day-month = { $weekday } { $day ->
+    [1] 1er
+   *[other] { $day }
+} { $month }
+# Autres dates : 17 déc.
+date-day-month = { $day ->
+    [1] 1er
+   *[other] { $day }
+} { $month }
+# Format 24 heures. $hour12 : 1 à 12 ; $hour24 : 00 à 23 ; $minute : 00 à 59 ; $period : am ou pm.
+time = { $hour24 }:{ $minute }

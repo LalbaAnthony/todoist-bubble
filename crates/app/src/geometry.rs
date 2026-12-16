@@ -122,6 +122,50 @@ pub fn panel_origin(
     (left, top)
 }
 
+/// Where a disc of `size` goes at startup from its saved offset to the work area's top-left
+/// corner, kept inside the work area. Returns the disc's top-left corner.
+pub fn saved_disc_origin(work_area: PhysRect, offset: (i32, i32), size: i32) -> (i32, i32) {
+    let left = (work_area.left + offset.0)
+        .clamp(work_area.left, (work_area.right - size).max(work_area.left));
+    let top = (work_area.top + offset.1)
+        .clamp(work_area.top, (work_area.bottom - size).max(work_area.top));
+    (left, top)
+}
+
+/// The bottom-right corner of the work area, for a disc of `size` without a saved position.
+pub fn bottom_right_disc_origin(work_area: PhysRect, size: i32) -> (i32, i32) {
+    (work_area.right - size, work_area.bottom - size)
+}
+
+/// Whether the point is on the round disc inscribed in `disc`.
+pub fn inside_disc(disc: PhysRect, x: i32, y: i32) -> bool {
+    let (center_x, center_y) = disc.center();
+    let radius = disc.width() as f32 / 2.0;
+    let (dx, dy) = ((x - center_x) as f32, (y - center_y) as f32);
+    (dx * dx + dy * dy).sqrt() <= radius
+}
+
+/// Points of a window at `pixels_per_point` to physical pixels.
+pub fn to_phys(x: f32, y: f32, pixels_per_point: f32) -> (i32, i32) {
+    (
+        (x * pixels_per_point).round() as i32,
+        (y * pixels_per_point).round() as i32,
+    )
+}
+
+/// A length in points to physical pixels.
+pub fn length_to_phys(length: f32, pixels_per_point: f32) -> i32 {
+    (length * pixels_per_point).round() as i32
+}
+
+/// Physical pixels to points at `pixels_per_point`.
+pub fn to_points(origin: (i32, i32), pixels_per_point: f32) -> (f32, f32) {
+    (
+        origin.0 as f32 / pixels_per_point,
+        origin.1 as f32 / pixels_per_point,
+    )
+}
+
 /// Origin of a window of `size` centered in the work area, kept inside it when larger.
 pub fn centered_origin(work_area: PhysRect, size: (i32, i32)) -> (i32, i32) {
     let left = work_area.left + (work_area.width() - size.0) / 2;
@@ -181,6 +225,31 @@ mod tests {
     fn panel_stays_inside_the_work_area() {
         let disc = PhysRect::from_origin_size(1868, 900, 52, 52);
         assert_eq!(panel_origin(WORK, disc, 380, 560, 8), (1480, 480));
+    }
+
+    #[test]
+    fn a_saved_position_is_kept_inside_the_work_area() {
+        let second = PhysRect::from_origin_size(-1920, 100, 1920, 1040);
+        assert_eq!(saved_disc_origin(second, (1868, 300), 52), (-52, 400));
+        // The resolution went down since the position was saved.
+        assert_eq!(saved_disc_origin(WORK, (2508, 1388), 52), (1868, 988));
+        assert_eq!(saved_disc_origin(WORK, (-20, -20), 52), (0, 0));
+    }
+
+    #[test]
+    fn without_a_saved_position_the_disc_goes_bottom_right() {
+        assert_eq!(bottom_right_disc_origin(WORK, 65), (1855, 975));
+    }
+
+    #[test]
+    fn only_the_round_disc_is_inside() {
+        let disc = PhysRect::from_origin_size(100, 100, 52, 52);
+        assert!(inside_disc(disc, 126, 126));
+        assert!(inside_disc(disc, 100, 126));
+        assert!(
+            !inside_disc(disc, 102, 102),
+            "the corner of the square is outside"
+        );
     }
 
     #[test]
