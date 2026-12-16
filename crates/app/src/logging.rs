@@ -63,6 +63,24 @@ pub fn init(logs_dir: &Path, level: LogLevel) -> Result<LogGuard, String> {
     Ok(LogGuard { _file: file_guard })
 }
 
+/// The logger of `--demo`: stderr only, when there is a console, without any log file.
+pub fn init_stderr(level: LogLevel) {
+    let Some(sink) = stderr::sink() else {
+        return;
+    };
+    let layer = tracing_subscriber::fmt::layer()
+        .with_writer(sink.writer)
+        .with_ansi(sink.ansi)
+        .with_timer(ChronoLocal::rfc_3339());
+    if let Err(err) = tracing_subscriber::registry()
+        .with(layer)
+        .with(filter(level))
+        .try_init()
+    {
+        eprintln!("cannot install the logger: {err}");
+    }
+}
+
 fn filter(level: LogLevel) -> Targets {
     let app = level_filter(level);
     let dependencies = app.min(LevelFilter::WARN);

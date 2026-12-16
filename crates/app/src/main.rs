@@ -1,14 +1,16 @@
 //! Bubble for Todoist. A normal launch runs the app runtime of docs/plan.md, lot 4a: settings, logs,
 //! single instance, keyring, first-run sign-in and background sync, then the bubble and its panel.
-//! Two developer tools read neither the settings, the keyring nor the cache: `--spike` runs the
+//! Three developer tools read neither the settings, the keyring nor the cache: `--spike` runs the
 //! window spike of lot 1 alone, with `--smoke` to open the panel, save the diagnostic report and
-//! quit; `--gallery` shows every shared widget and token.
+//! quit; `--gallery` shows every shared widget and token; `--demo` runs the bubble and the panel
+//! with sample tasks.
 
 // Release builds use the Windows GUI subsystem: no console window. Debug builds keep the console, so stderr stays visible.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod bubble;
+mod demo;
 mod dialog;
 mod fonts;
 mod format;
@@ -56,6 +58,15 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("the gallery failed: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if arguments.iter().any(|argument| argument == "--demo") {
+        return match demo::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("the demo failed: {err}");
                 ExitCode::FAILURE
             }
         };
