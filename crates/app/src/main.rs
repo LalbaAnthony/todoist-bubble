@@ -1,7 +1,8 @@
 //! Bubble for Todoist. A normal launch runs the app runtime of docs/plan.md, lot 4a: settings, logs,
 //! single instance, keyring, first-run sign-in and background sync, with the window spike of lot 1
 //! as the placeholder UI. `--spike` runs the window spike alone, as in lot 1, with `--smoke` to open
-//! the panel, save the diagnostic report and quit.
+//! the panel, save the diagnostic report and quit. `--gallery` shows every shared widget and token,
+//! a developer tool. Neither reads the settings, the keyring or the cache.
 
 // Release builds use the Windows GUI subsystem: no console window. Debug builds keep the console, so stderr stays visible.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -9,7 +10,9 @@
 mod app;
 mod dialog;
 mod fonts;
+mod gallery;
 mod geometry;
+mod i18n;
 mod logging;
 mod paths;
 mod platform;
@@ -17,9 +20,10 @@ mod report;
 mod runtime;
 mod single_instance;
 mod stderr_log;
-mod style;
+mod theme;
 mod token_store;
 mod ui;
+mod widgets;
 
 use std::process::ExitCode;
 use std::time::Instant;
@@ -42,6 +46,15 @@ pub const RENDERER_NAME: &str = "glow";
 fn main() -> ExitCode {
     let started = Instant::now();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.iter().any(|argument| argument == "--gallery") {
+        return match gallery::run(started) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("the gallery failed: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if arguments.iter().any(|argument| argument == "--spike") {
         let smoke = arguments.iter().any(|argument| argument == "--smoke");
         return match run_spike(started, smoke) {
@@ -61,7 +74,8 @@ fn run_spike(started: Instant, smoke: bool) -> eframe::Result {
     stderr_log::init(started);
     let platform = platform::Platform::new();
     let system_fonts = fonts::load();
-    let window_size = Vec2::splat(style::BUBBLE_DISC + 2.0 * style::BUBBLE_MARGIN);
+    let mode = theme::resolve(bubble_core::Theme::System, theme::detect_os_mode);
+    let window_size = Vec2::splat(theme::BUBBLE_DISC_M + 2.0 * theme::BUBBLE_MARGIN);
     let viewport = ViewportBuilder::default()
         .with_title("Bubble for Todoist (window spike)")
         .with_inner_size(window_size)
@@ -77,6 +91,7 @@ fn run_spike(started: Instant, smoke: bool) -> eframe::Result {
             creation_context
                 .egui_ctx
                 .set_fonts(system_fonts.definitions);
+            theme::apply(&creation_context.egui_ctx, mode);
             Ok(Box::new(app::SpikeApp::new(
                 started,
                 platform,

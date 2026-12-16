@@ -7,14 +7,16 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
-use bubble_core::{Auth, Command, EngineHandle, Event, SignInFailure};
+use bubble_core::{Auth, Command, EngineHandle, Event, Settings};
 use eframe::egui::{self, Color32, FontDefinitions, ViewportBuilder, ViewportCommand, ViewportId};
 use tracing::{debug, error, info, warn};
 
 use crate::app::SpikeApp;
 use crate::dialog::{Action, Content, Dialog, ErrorText, SignInForm};
+use crate::fonts;
+use crate::i18n::{self, I18n, Locale};
 use crate::platform::Platform;
-use crate::{fonts, style};
+use crate::theme::{self, Mode};
 
 const APP_NAME: &str = "Bubble for Todoist";
 
@@ -37,15 +39,36 @@ impl Repaint {
     }
 }
 
+/// The theme and the language of the windows, fixed at startup (docs/specs.md, section 4.13).
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    pub mode: Mode,
+    pub locale: Locale,
+}
+
+impl Look {
+    /// The settings' choices, the OS settings for `system`.
+    pub fn from_settings(settings: &Settings) -> Self {
+        Self {
+            mode: theme::resolve(settings.theme, theme::detect_os_mode),
+            locale: Locale::resolve(settings.language, i18n::os_locale),
+        }
+    }
+}
+
 /// Runs the windows until the app quits.
 pub fn run(
     started: Instant,
     engine: EngineHandle,
     show_requests: Receiver<()>,
     repaint: Repaint,
+    look: Look,
 ) -> eframe::Result {
     let system_fonts = fonts::load();
-    let window_size = egui::Vec2::splat(style::BUBBLE_DISC + 2.0 * style::BUBBLE_MARGIN);
+    for line in &system_fonts.report {
+        debug!("fonts: {line}");
+    }
+    let window_size = egui::Vec2::splat(theme::BUBBLE_DISC_M + 2.0 * theme::BUBBLE_MARGIN);
     let root = ViewportBuilder::default()
         .with_title("Bubble for Todoist (window spike)")
         .with_inner_size(window_size)
@@ -58,20 +81,25 @@ pub fn run(
         APP_NAME,
         crate::native_options(root),
         Box::new(move |creation_context| {
-            setup_context(&creation_context.egui_ctx, system_fonts.definitions);
+            setup_context(
+                &creation_context.egui_ctx,
+                system_fonts.definitions,
+                look.mode,
+            );
             repaint.set(&creation_context.egui_ctx);
             Ok(Box::new(RuntimeApp::new(
                 started,
                 engine,
                 show_requests,
                 system_fonts.report,
+                I18n::new(look.locale),
             )))
         }),
     )
 }
 
 /// Shows a startup error in the dialog window until the user quits.
-pub fn run_error(text: ErrorText) -> eframe::Result {
+pub fn run_error(text: ErrorText, look: Look) -> eframe::Result {
     let system_fonts = fonts::load();
     let platform = Platform::new();
     if let Err(err) = &platform {
@@ -82,19 +110,23 @@ pub fn run_error(text: ErrorText) -> eframe::Result {
         APP_NAME,
         crate::native_options(root),
         Box::new(move |creation_context| {
-            setup_context(&creation_context.egui_ctx, system_fonts.definitions);
+            setup_context(
+                &creation_context.egui_ctx,
+                system_fonts.definitions,
+                look.mode,
+            );
             Ok(Box::new(ErrorApp {
                 dialog: Dialog::new(Content::Error(text)),
                 platform,
+                i18n: I18n::new(look.locale),
             }))
         }),
     )
 }
 
-fn setup_context(ctx: &egui::Context, fonts: FontDefinitions) {
+fn setup_context(ctx: &egui::Context, fonts: FontDefinitions, mode: Mode) {
     ctx.set_fonts(fonts);
-    // The dialog's surface is the light one until the theme of lot 4b.
-    ctx.set_theme(egui::ThemePreference::Light);
+    theme::apply(ctx, mode);
 }
 
 /// The dialog and what the user did in it, shared with its deferred viewport.
@@ -102,6 +134,7 @@ struct DialogState {
     dialog: Option<Dialog>,
     actions: Vec<Action>,
     platform: Result<Platform, String>,
+    i18n: Arc<I18n>,
 }
 
 struct RuntimeApp {
@@ -124,6 +157,7 @@ impl RuntimeApp {
         engine: EngineHandle,
         show_requests: Receiver<()>,
         font_report: Vec<String>,
+        i18n: I18n,
     ) -> Self {
         let auth = engine.snapshots.borrow().auth;
         let platform = Platform::new();
@@ -140,6 +174,7 @@ impl RuntimeApp {
                 dialog,
                 actions: Vec::new(),
                 platform,
+                i18n: Arc::new(i18n),
             })),
             dialog_builder: None,
             signed_in: auth == Auth::SignedIn,
@@ -193,7 +228,7 @@ impl RuntimeApp {
                     state.dialog.as_mut().map(|dialog| &mut dialog.content)
                 {
                     form.checking = false;
-                    form.error = Some(failure_message(&failure));
+                    form.error = Some(failure);
                 }
             }
             Event::TokenNotSaved(detail) => {
@@ -227,9 +262,8 @@ impl RuntimeApp {
                 Action::Connect(token) => {
                     if self.engine.commands.send(Command::SignIn(token)).is_err() {
                         error!("the sync engine stopped: the token cannot be checked");
-                        state.dialog = Some(Dialog::new(Content::Error(ErrorText::other(
-                            "The sync engine stopped.".to_owned(),
-                        ))));
+                        state.dialog =
+                            Some(Dialog::new(Content::Error(ErrorText::engine_stopped())));
                     } else if let Some(Content::SignIn(form)) =
                         state.dialog.as_mut().map(|dialog| &mut dialog.content)
                     {
@@ -273,9 +307,10 @@ impl RuntimeApp {
                 dialog,
                 actions,
                 platform,
+                i18n,
             } = &mut *state;
             if let Some(dialog) = dialog.as_mut()
-                && let Some(action) = dialog.ui(ui, platform.as_ref().ok())
+                && let Some(action) = dialog.ui(ui, platform.as_ref().ok(), i18n)
             {
                 actions.push(action);
                 ui.ctx().request_repaint_of(ViewportId::ROOT);
@@ -323,6 +358,7 @@ impl eframe::App for RuntimeApp {
 struct ErrorApp {
     dialog: Dialog,
     platform: Result<Platform, String>,
+    i18n: I18n,
 }
 
 impl eframe::App for ErrorApp {
@@ -331,7 +367,7 @@ impl eframe::App for ErrorApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        match self.dialog.ui(ui, self.platform.as_ref().ok()) {
+        match self.dialog.ui(ui, self.platform.as_ref().ok(), &self.i18n) {
             Some(Action::Quit | Action::Dismiss) => {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close);
             }
@@ -346,18 +382,6 @@ impl eframe::App for ErrorApp {
 fn wake_root(ctx: &egui::Context) {
     ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
     ctx.request_repaint_of(ViewportId::ROOT);
-}
-
-fn failure_message(failure: &SignInFailure) -> String {
-    match failure {
-        SignInFailure::Refused => {
-            "Todoist refused this token. Check that you copied all of it.".to_owned()
-        }
-        SignInFailure::Unreachable => {
-            "Cannot reach Todoist. Check your connection and try again.".to_owned()
-        }
-        SignInFailure::Other(err) => format!("Sign-in failed: {err}"),
-    }
 }
 
 fn dialog_id() -> ViewportId {

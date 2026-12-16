@@ -16,26 +16,29 @@ use crate::logging::{self, LogGuard};
 use crate::paths::Paths;
 use crate::single_instance::{self, Instance, Listener};
 use crate::token_store::TokenStore;
-use crate::ui::{self, Repaint};
+use crate::ui::{self, Look, Repaint};
 
 /// How long the app waits for the engine to stop when it quits.
 const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub fn run(started: Instant) -> ExitCode {
+    // Until the settings are read, the windows follow the OS theme and language.
     let paths = match Paths::from_os() {
         Ok(paths) => paths,
-        Err(err) => return fail(ErrorText::other(err)),
+        Err(err) => return fail(ErrorText::other(err), system_look()),
     };
     let loaded = match Settings::load_or_create(&paths.settings_file) {
         Ok(loaded) => loaded,
         Err(SettingsError::Invalid { path, message }) => {
-            return fail(ErrorText::settings(&path, message));
+            return fail(ErrorText::settings(&path, message), system_look());
         }
-        Err(err) => return fail(ErrorText::other(err.to_string())),
+        Err(err) => return fail(ErrorText::other(err.to_string()), system_look()),
     };
     let _log_guard: LogGuard = match logging::init(&paths.logs_dir, loaded.settings.log_level) {
         Ok(guard) => guard,
-        Err(err) => return fail(ErrorText::other(err)),
+        Err(err) => {
+            return fail(ErrorText::other(err), Look::from_settings(&loaded.settings));
+        }
     };
     info!(
         "Bubble for Todoist {} starting, {} renderer, {} build",
@@ -47,6 +50,8 @@ pub fn run(started: Instant) -> ExitCode {
             "release"
         }
     );
+    let look = Look::from_settings(&loaded.settings);
+    info!("{:?} theme, {:?} language", look.mode, look.locale);
     debug!("files: {paths:?}");
     if loaded.created {
         info!(
@@ -67,7 +72,12 @@ pub fn run(started: Instant) -> ExitCode {
         .build()
     {
         Ok(runtime) => runtime,
-        Err(err) => return fail(ErrorText::other(format!("cannot start the engine: {err}"))),
+        Err(err) => {
+            return fail(
+                ErrorText::other(format!("cannot start the engine: {err}")),
+                look,
+            );
+        }
     };
     let listener = match runtime.block_on(single_instance::acquire()) {
         Ok(Instance::First(listener)) => listener,
@@ -76,19 +86,20 @@ pub fn run(started: Instant) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(err) => {
-            return fail(ErrorText::other(format!(
-                "cannot check for another running instance: {err}"
-            )));
+            return fail(
+                ErrorText::other(format!("cannot check for another running instance: {err}")),
+                look,
+            );
         }
     };
 
     let token_store = match TokenStore::open() {
         Ok(store) => Arc::new(store),
-        Err(err) => return fail(ErrorText::keyring(err)),
+        Err(err) => return fail(ErrorText::keyring(err), look),
     };
     let token = match token_store.load() {
         Ok(token) => token,
-        Err(err) => return fail(ErrorText::keyring(err)),
+        Err(err) => return fail(ErrorText::keyring(err), look),
     };
     info!(
         "{}",
@@ -101,7 +112,7 @@ pub fn run(started: Instant) -> ExitCode {
 
     let store = match open_cache(&paths) {
         Ok(store) => store,
-        Err(err) => return fail(ErrorText::other(err)),
+        Err(err) => return fail(ErrorText::other(err), look),
     };
     let repaint = Repaint::default();
     let notify: Notify = {
@@ -116,7 +127,12 @@ pub fn run(started: Instant) -> ExitCode {
         Arc::clone(&notify),
     ) {
         Ok(started) => started,
-        Err(err) => return fail(ErrorText::other(format!("cannot start the engine: {err}"))),
+        Err(err) => {
+            return fail(
+                ErrorText::other(format!("cannot start the engine: {err}")),
+                look,
+            );
+        }
     };
     let (show_sender, show_requests) = mpsc::channel();
     let on_show = move || {
@@ -127,10 +143,15 @@ pub fn run(started: Instant) -> ExitCode {
     };
     let engine_thread = match EngineThread::spawn(runtime, engine, listener, on_show) {
         Ok(thread) => thread,
-        Err(err) => return fail(ErrorText::other(format!("cannot start the engine: {err}"))),
+        Err(err) => {
+            return fail(
+                ErrorText::other(format!("cannot start the engine: {err}")),
+                look,
+            );
+        }
     };
 
-    let result = ui::run(started, handle, show_requests, repaint);
+    let result = ui::run(started, handle, show_requests, repaint, look);
     engine_thread.wait();
     match result {
         Ok(()) => {
@@ -157,15 +178,20 @@ fn open_cache(paths: &Paths) -> Result<Store, String> {
     })
 }
 
+/// The OS theme and language, for an error before the settings are read.
+fn system_look() -> Look {
+    Look::from_settings(&Settings::default())
+}
+
 /// Logs the error, to stderr too when the logger is not up yet, and shows it until the user quits.
-fn fail(text: ErrorText) -> ExitCode {
-    let line = format!("{}: {}", text.heading, text.detail);
+fn fail(text: ErrorText, look: Look) -> ExitCode {
+    let line = text.log_line();
     if tracing::dispatcher::has_been_set() {
         error!("{line}");
     } else {
         eprintln!("{line}");
     }
-    if let Err(err) = ui::run_error(text) {
+    if let Err(err) = ui::run_error(text, look) {
         error!("the error window failed: {err}");
         eprintln!("the error window failed: {err}");
     }

@@ -5,15 +5,15 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontFamily, FontId, Key, Pos2, Rect, RichText, Sense, Stroke,
-    UiBuilder, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
+    self, Color32, CornerRadius, FontId, Key, Pos2, Rect, RichText, Sense, Stroke, UiBuilder, Vec2,
+    ViewportBuilder, ViewportCommand, ViewportId,
 };
 
-use crate::fonts;
+use crate::dialog;
 use crate::geometry::{self, PhysRect};
 use crate::platform::{GlobalPointer, Platform};
 use crate::report::{self, ReportInput, ViewportSnapshot};
-use crate::style;
+use crate::theme::{self, TYPE_CONTROL, TYPE_META, TYPE_TASK, TYPE_WINDOW_TITLE, Tokens};
 
 const DRAG_THRESHOLD_POINTS: f32 = 4.0;
 /// Global pointer polling period, which bounds the click-through toggle latency.
@@ -251,15 +251,15 @@ impl SpikeApp {
         });
 
         let disc_local =
-            Rect::from_center_size(ui.max_rect().center(), Vec2::splat(style::BUBBLE_DISC));
+            Rect::from_center_size(ui.max_rect().center(), Vec2::splat(theme::BUBBLE_DISC_M));
         let window_origin = outer_rect.map(|rect| to_phys(rect.min, ppp));
         let disc_phys = window_origin.map(|(x, y)| {
             let (dx, dy) = to_phys(disc_local.min, ppp);
             PhysRect::from_origin_size(
                 x + dx,
                 y + dy,
-                (style::BUBBLE_DISC * ppp).round() as i32,
-                (style::BUBBLE_DISC * ppp).round() as i32,
+                (theme::BUBBLE_DISC_M * ppp).round() as i32,
+                (theme::BUBBLE_DISC_M * ppp).round() as i32,
             )
         });
 
@@ -335,7 +335,7 @@ impl SpikeApp {
             self.log("initial placement skipped: no monitor information");
             return;
         };
-        let margin = (style::BUBBLE_MARGIN * ppp).round() as i32;
+        let margin = (theme::BUBBLE_MARGIN * ppp).round() as i32;
         let origin = (
             work_area.right - disc.width() - margin,
             work_area.bottom - disc.height() - margin,
@@ -347,22 +347,26 @@ impl SpikeApp {
     }
 
     fn paint_bubble(&self, ui: &egui::Ui, disc: Rect) {
+        let tokens = Tokens::of(ui);
         let painter = ui.painter();
-        let radius = (style::BUBBLE_DISC / 2.0) as u8;
         if self.shadows {
-            for shadow in style::SHADOW_BUBBLE {
-                painter.add(shadow.as_shape(disc, CornerRadius::same(radius)));
+            for shadow in tokens.shadow.bubble {
+                painter.add(shadow.as_shape(disc, CornerRadius::same(theme::RADIUS_ROUND)));
             }
         }
-        painter.circle_filled(disc.center(), style::BUBBLE_DISC / 2.0, style::ACCENT);
+        painter.circle_filled(
+            disc.center(),
+            theme::BUBBLE_DISC_M / 2.0,
+            tokens.color.accent,
+        );
         let c = disc.center();
         let check = [
             c + Vec2::new(-10.0, 1.0),
             c + Vec2::new(-3.0, 8.0),
             c + Vec2::new(11.0, -7.0),
         ];
-        painter.line(check.to_vec(), Stroke::new(4.0, style::ON_ACCENT));
-        painter.circle_filled(c + Vec2::new(12.0, 10.0), 2.5, style::ON_ACCENT);
+        painter.line(check.to_vec(), Stroke::new(4.0, tokens.color.on_accent));
+        painter.circle_filled(c + Vec2::new(12.0, 10.0), 2.5, tokens.color.on_accent);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -385,7 +389,7 @@ impl SpikeApp {
             && response.hovered()
             && response
                 .interact_pointer_pos()
-                .is_some_and(|pos| pos.distance(disc_local.center()) <= style::BUBBLE_DISC / 2.0);
+                .is_some_and(|pos| pos.distance(disc_local.center()) <= theme::BUBBLE_DISC_M / 2.0);
 
         if pressed_on_disc
             && self.press.is_none()
@@ -452,7 +456,7 @@ impl SpikeApp {
             return;
         };
         let (left, top) = geometry::snapped_disc_origin(work_area, disc);
-        let margin = (style::BUBBLE_MARGIN * ppp).round() as i32;
+        let margin = (theme::BUBBLE_MARGIN * ppp).round() as i32;
         let origin = (left - margin, top - margin);
         ctx.send_viewport_cmd(ViewportCommand::OuterPosition(to_points(origin, ppp)));
         self.log(format!(
@@ -489,11 +493,11 @@ impl SpikeApp {
             return;
         };
         let size = (
-            (style::PANEL_SIZE[0] * ppp).round() as i32,
-            (style::PANEL_SIZE[1] * ppp).round() as i32,
+            (theme::PANEL_SIZE[0] * ppp).round() as i32,
+            (theme::PANEL_SIZE[1] * ppp).round() as i32,
         );
-        let gap = (style::PANEL_GAP * ppp).round() as i32;
-        let margin = (style::PANEL_MARGIN * ppp).round() as i32;
+        let gap = (theme::PANEL_GAP * ppp).round() as i32;
+        let margin = (theme::WINDOW_MARGIN * ppp).round() as i32;
         let (left, top) = geometry::panel_origin(work_area, disc, size.0, size.1, gap);
         let target_origin = (left - margin, top - margin);
         let builder_position = to_points(target_origin, ppp);
@@ -547,8 +551,8 @@ impl SpikeApp {
             return;
         };
         let window_size = Vec2::new(
-            style::PANEL_SIZE[0] + 2.0 * style::PANEL_MARGIN,
-            style::PANEL_SIZE[1] + 2.0 * style::PANEL_MARGIN,
+            theme::PANEL_SIZE[0] + 2.0 * theme::WINDOW_MARGIN,
+            theme::PANEL_SIZE[1] + 2.0 * theme::WINDOW_MARGIN,
         );
         let builder = ViewportBuilder::default()
             .with_title("Bubble for Todoist panel (window spike)")
@@ -637,12 +641,12 @@ impl SpikeApp {
 
             let visible = outer_rect.map(|rect| {
                 let (x, y) = to_phys(rect.min, ppp);
-                let margin = (style::PANEL_MARGIN * ppp).round() as i32;
+                let margin = (theme::WINDOW_MARGIN * ppp).round() as i32;
                 PhysRect::from_origin_size(
                     x + margin,
                     y + margin,
-                    (style::PANEL_SIZE[0] * ppp).round() as i32,
-                    (style::PANEL_SIZE[1] * ppp).round() as i32,
+                    (theme::PANEL_SIZE[0] * ppp).round() as i32,
+                    (theme::PANEL_SIZE[1] * ppp).round() as i32,
                 )
             });
             let wanted = match (self.click_through, visible, pointer) {
@@ -664,37 +668,32 @@ impl SpikeApp {
         }
 
         let visible = Rect::from_min_size(
-            ui.max_rect().min + Vec2::splat(style::PANEL_MARGIN),
-            Vec2::from(style::PANEL_SIZE),
+            ui.max_rect().min + Vec2::splat(theme::WINDOW_MARGIN),
+            Vec2::from(theme::PANEL_SIZE),
         );
-        let corner = CornerRadius::same(style::RADIUS_WINDOW);
+        let tokens = Tokens::of(ui);
         if self.shadows {
-            for shadow in style::SHADOW_WINDOW {
-                ui.painter().add(shadow.as_shape(visible, corner));
-            }
+            dialog::paint_window_frame(ui.painter(), visible, tokens);
+        } else {
+            ui.painter().rect(
+                visible,
+                CornerRadius::same(theme::RADIUS_WINDOW),
+                tokens.color.surface,
+                Stroke::new(theme::BORDER_WIDTH, tokens.color.hairline),
+                egui::StrokeKind::Inside,
+            );
         }
-        ui.painter().rect(
-            visible,
-            corner,
-            style::SURFACE,
-            Stroke::new(1.0, style::HAIRLINE),
-            egui::StrokeKind::Inside,
-        );
-        let content = visible.shrink(16.0);
+        let content = visible.shrink(theme::SPACE_8);
         ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
             self.panel_content(ui);
         });
     }
 
     fn panel_content(&mut self, ui: &mut egui::Ui) {
-        ui.visuals_mut().override_text_color = Some(style::TEXT);
-        ui.label(
-            RichText::new("Window spike")
-                .family(FontFamily::Name(fonts::SEMIBOLD.into()))
-                .size(16.0),
-        );
-        ui.label(
-            RichText::new(format!(
+        let color = &Tokens::of(ui).color;
+        ui.label(TYPE_WINDOW_TITLE.rich("Window spike", color.text));
+        ui.label(TYPE_META.rich(
+            format!(
                 "{} renderer, {} build",
                 crate::RENDERER_NAME,
                 if cfg!(debug_assertions) {
@@ -702,9 +701,9 @@ impl SpikeApp {
                 } else {
                     "release"
                 }
-            ))
-            .color(style::TEXT_MUTED),
-        );
+            ),
+            color.text_muted,
+        ));
         ui.separator();
 
         ui.horizontal(|ui| {
@@ -716,12 +715,11 @@ impl SpikeApp {
         ui.checkbox(&mut self.click_through, "Click-through outside the shapes");
         ui.separator();
 
-        ui.label(RichText::new("Regular: Buy milk tomorrow at 9 #Errands @home p2").size(14.0));
-        ui.label(
-            RichText::new("Semibold: Today · Upcoming · Overdue")
-                .family(FontFamily::Name(fonts::SEMIBOLD.into()))
-                .size(13.0),
-        );
+        ui.label(TYPE_TASK.rich(
+            "Regular: Buy milk tomorrow at 9 #Errands @home p2",
+            color.text,
+        ));
+        ui.label(theme::TYPE_SECTION.rich("Semibold: Today · Upcoming · Overdue", color.text));
         ui.separator();
 
         ui.horizontal(|ui| {
@@ -743,7 +741,7 @@ impl SpikeApp {
             }
         });
         if !self.report_status.is_empty() {
-            ui.label(RichText::new(&self.report_status).color(style::TEXT_MUTED));
+            ui.label(TYPE_CONTROL.rich(&self.report_status, color.text_muted));
         }
         ui.separator();
 
@@ -754,7 +752,7 @@ impl SpikeApp {
                     ui.label(
                         RichText::new(event)
                             .font(FontId::monospace(11.0))
-                            .color(style::TEXT_MUTED),
+                            .color(color.text_muted),
                     );
                 }
             });

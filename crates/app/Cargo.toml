@@ -19,16 +19,23 @@ wgpu = ["eframe/wgpu"]
 
 [dependencies]
 bubble-core = { path = "../core" }
+# OS light or dark setting, read once at startup (docs/specs.md, section 4.13). Its zbus already runs in the app through accesskit.
+dark-light = { version = "3.0.0", default-features = false }
 directories.workspace = true
 eframe.workspace = true
+egui-phosphor = "0.15.0"
+fluent-bundle = "0.16.0"
 fontique = { version = "0.13.0", default-features = false, features = ["system", "fontconfig-dlopen"] }
 keyring-core.workspace = true
 log = "0.4.35"
+sys-locale = "0.3.2"
 todoist-api = { path = "../todoist-api" }
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
+# The language identifiers fluent-bundle takes.
+unic-langid = "0.9.6"
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store.workspace = true

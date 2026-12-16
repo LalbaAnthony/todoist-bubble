@@ -1,0 +1,330 @@
+//! UI strings (docs/specs.md, section 4.13): Fluent catalogs in English and French, built into the
+//! binary from `crates/app/i18n/`, and the language picked from the settings or the OS locale.
+
+use fluent_bundle::concurrent::FluentBundle;
+use fluent_bundle::{FluentArgs, FluentResource};
+use tracing::{error, warn};
+use unic_langid::LanguageIdentifier;
+
+/// A UI language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Locale {
+    English,
+    French,
+}
+
+impl Locale {
+    pub const ALL: [Self; 2] = [Self::English, Self::French];
+
+    /// The settings' choice, or the OS locale for `system`: French for any `fr` locale, English
+    /// otherwise.
+    pub fn resolve(setting: bubble_core::Language, os: impl FnOnce() -> Option<String>) -> Self {
+        match setting {
+            bubble_core::Language::English => Self::English,
+            bubble_core::Language::French => Self::French,
+            bubble_core::Language::System => os().map_or(Self::English, |tag| Self::from_tag(&tag)),
+        }
+    }
+
+    /// The language of a locale tag such as `fr-FR`, `fr_CA.UTF-8` or `en-US`.
+    pub fn from_tag(tag: &str) -> Self {
+        let language = tag.split(['-', '_', '.', '@']).next().unwrap_or_default();
+        if language.eq_ignore_ascii_case("fr") {
+            Self::French
+        } else {
+            Self::English
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::French => "fr",
+        }
+    }
+
+    fn catalog(self) -> &'static str {
+        match self {
+            Self::English => include_str!("../i18n/en/app.ftl"),
+            Self::French => include_str!("../i18n/fr/app.ftl"),
+        }
+    }
+}
+
+/// The OS locale, such as `fr-FR`.
+pub fn os_locale() -> Option<String> {
+    sys_locale::get_locale()
+}
+
+/// Every message of the catalogs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Msg {
+    Close,
+    Quit,
+    SignInHeading,
+    SignInIntro,
+    SignInLink,
+    SignInTokenRejected,
+    SignInTokenLabel,
+    SignInShow,
+    SignInHide,
+    SignInConnect,
+    SignInChecking,
+    SignInRefused,
+    SignInUnreachable,
+    /// Takes `error`.
+    SignInFailed,
+    ErrorKeyringHeading,
+    ErrorKeyringWindows,
+    ErrorKeyringLinux,
+    ErrorSettingsHeading,
+    /// Takes `path`.
+    ErrorSettingsText,
+    ErrorStartHeading,
+    ErrorEngineStopped,
+}
+
+impl Msg {
+    pub const ALL: [Self; 21] = [
+        Self::Close,
+        Self::Quit,
+        Self::SignInHeading,
+        Self::SignInIntro,
+        Self::SignInLink,
+        Self::SignInTokenRejected,
+        Self::SignInTokenLabel,
+        Self::SignInShow,
+        Self::SignInHide,
+        Self::SignInConnect,
+        Self::SignInChecking,
+        Self::SignInRefused,
+        Self::SignInUnreachable,
+        Self::SignInFailed,
+        Self::ErrorKeyringHeading,
+        Self::ErrorKeyringWindows,
+        Self::ErrorKeyringLinux,
+        Self::ErrorSettingsHeading,
+        Self::ErrorSettingsText,
+        Self::ErrorStartHeading,
+        Self::ErrorEngineStopped,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Close => "close",
+            Self::Quit => "quit",
+            Self::SignInHeading => "sign-in-heading",
+            Self::SignInIntro => "sign-in-intro",
+            Self::SignInLink => "sign-in-link",
+            Self::SignInTokenRejected => "sign-in-token-rejected",
+            Self::SignInTokenLabel => "sign-in-token-label",
+            Self::SignInShow => "sign-in-show",
+            Self::SignInHide => "sign-in-hide",
+            Self::SignInConnect => "sign-in-connect",
+            Self::SignInChecking => "sign-in-checking",
+            Self::SignInRefused => "sign-in-refused",
+            Self::SignInUnreachable => "sign-in-unreachable",
+            Self::SignInFailed => "sign-in-failed",
+            Self::ErrorKeyringHeading => "error-keyring-heading",
+            Self::ErrorKeyringWindows => "error-keyring-windows",
+            Self::ErrorKeyringLinux => "error-keyring-linux",
+            Self::ErrorSettingsHeading => "error-settings-heading",
+            Self::ErrorSettingsText => "error-settings-text",
+            Self::ErrorStartHeading => "error-start-heading",
+            Self::ErrorEngineStopped => "error-engine-stopped",
+        }
+    }
+
+    /// The keyring explanation of this OS.
+    pub fn keyring_text() -> Self {
+        if cfg!(windows) {
+            Self::ErrorKeyringWindows
+        } else {
+            Self::ErrorKeyringLinux
+        }
+    }
+}
+
+/// The strings of one language.
+pub struct I18n {
+    locale: Locale,
+    bundle: FluentBundle<FluentResource>,
+}
+
+impl I18n {
+    pub fn new(locale: Locale) -> Self {
+        let resource = FluentResource::try_new(locale.catalog().to_owned()).unwrap_or_else(
+            |(resource, errors)| {
+                error!(
+                    "the {} catalog has syntax errors, its broken messages are skipped: {errors:?}",
+                    locale.code()
+                );
+                resource
+            },
+        );
+        let language: LanguageIdentifier = locale.code().parse().unwrap_or_default();
+        let mut bundle = FluentBundle::new_concurrent(vec![language]);
+        // egui would draw the Unicode isolation marks Fluent puts around arguments.
+        bundle.set_use_isolating(false);
+        if let Err(errors) = bundle.add_resource(resource) {
+            error!(
+                "the {} catalog defines messages twice: {errors:?}",
+                locale.code()
+            );
+        }
+        Self { locale, bundle }
+    }
+
+    pub fn locale(&self) -> Locale {
+        self.locale
+    }
+
+    pub fn text(&self, msg: Msg) -> String {
+        self.format(msg, None)
+    }
+
+    /// The message with its arguments, such as `[("path", "…")]`.
+    pub fn text_with(&self, msg: Msg, args: &[(&str, &str)]) -> String {
+        let mut fluent_args = FluentArgs::new();
+        for (name, value) in args {
+            fluent_args.set(*name, *value);
+        }
+        self.format(msg, Some(&fluent_args))
+    }
+
+    /// The message, or its id when the catalog lacks it: a test keeps both catalogs complete.
+    fn format(&self, msg: Msg, args: Option<&FluentArgs<'_>>) -> String {
+        let Some(pattern) = self
+            .bundle
+            .get_message(msg.id())
+            .and_then(|message| message.value())
+        else {
+            warn!(
+                "message {} missing from the {} catalog",
+                msg.id(),
+                self.locale.code()
+            );
+            return msg.id().to_owned();
+        };
+        let mut errors = Vec::new();
+        let text = self.bundle.format_pattern(pattern, args, &mut errors);
+        if !errors.is_empty() {
+            warn!(
+                "message {} of the {} catalog: {errors:?}",
+                msg.id(),
+                self.locale.code()
+            );
+        }
+        text.into_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use fluent_bundle::FluentResource;
+    use fluent_bundle::concurrent::FluentBundle;
+    use fluent_bundle::types::FluentValue;
+
+    use super::*;
+
+    /// The ids of the catalog's messages: every message of ours fits on one `id = value` line.
+    fn ids(locale: Locale) -> BTreeSet<&'static str> {
+        locale
+            .catalog()
+            .lines()
+            .filter(|line| line.starts_with(|c: char| c.is_ascii_lowercase()))
+            .filter_map(|line| line.split_once(" = ").map(|(id, _)| id))
+            .collect()
+    }
+
+    #[test]
+    fn both_catalogs_hold_exactly_the_messages_of_msg() {
+        let expected: BTreeSet<&str> = Msg::ALL.iter().map(|msg| msg.id()).collect();
+        for locale in Locale::ALL {
+            assert!(
+                FluentResource::try_new(locale.catalog().to_owned()).is_ok(),
+                "the {} catalog parses",
+                locale.code()
+            );
+            assert_eq!(ids(locale), expected, "{} catalog", locale.code());
+        }
+    }
+
+    #[test]
+    fn every_message_formats_without_errors() {
+        for locale in Locale::ALL {
+            let mut bundle = FluentBundle::new_concurrent(vec![
+                locale.code().parse().expect("a valid language"),
+            ]);
+            bundle.set_use_isolating(false);
+            bundle
+                .add_resource(FluentResource::try_new(locale.catalog().to_owned()).expect("parses"))
+                .expect("no message is defined twice");
+            let mut args = FluentArgs::new();
+            args.set("error", FluentValue::from("timeout"));
+            args.set("path", FluentValue::from("/tmp/settings.toml"));
+            for msg in Msg::ALL {
+                let pattern = bundle
+                    .get_message(msg.id())
+                    .and_then(|message| message.value())
+                    .unwrap_or_else(|| panic!("{} has no value in {}", msg.id(), locale.code()));
+                let mut errors = Vec::new();
+                let text = bundle.format_pattern(pattern, Some(&args), &mut errors);
+                assert!(errors.is_empty(), "{}: {errors:?}", msg.id());
+                assert!(!text.trim().is_empty(), "{} is empty", msg.id());
+            }
+        }
+    }
+
+    #[test]
+    fn arguments_are_inserted_without_isolation_marks() {
+        let french = I18n::new(Locale::French);
+        assert_eq!(
+            french.text_with(Msg::SignInFailed, &[("error", "timeout")]),
+            "La connexion a échoué\u{a0}: timeout"
+        );
+        let english = I18n::new(Locale::English);
+        assert_eq!(
+            english.text_with(Msg::ErrorSettingsText, &[("path", "/x/settings.toml")]),
+            "Fix or delete /x/settings.toml, then start Bubble for Todoist again."
+        );
+        assert_eq!(english.text(Msg::SignInConnect), "Connect");
+    }
+
+    #[test]
+    fn the_language_follows_the_settings_then_the_os() {
+        use bubble_core::Language;
+        let os = |tag: &str| {
+            let tag = tag.to_owned();
+            move || Some(tag)
+        };
+        assert_eq!(
+            Locale::resolve(Language::English, os("fr-FR")),
+            Locale::English
+        );
+        assert_eq!(
+            Locale::resolve(Language::French, os("en-US")),
+            Locale::French
+        );
+        assert_eq!(
+            Locale::resolve(Language::System, os("fr-FR")),
+            Locale::French
+        );
+        assert_eq!(
+            Locale::resolve(Language::System, os("fr_CA.UTF-8")),
+            Locale::French
+        );
+        assert_eq!(Locale::resolve(Language::System, os("FR")), Locale::French);
+        assert_eq!(
+            Locale::resolve(Language::System, os("de-DE")),
+            Locale::English
+        );
+        assert_eq!(
+            Locale::resolve(Language::System, os("fry")),
+            Locale::English
+        );
+        assert_eq!(Locale::resolve(Language::System, || None), Locale::English);
+    }
+}

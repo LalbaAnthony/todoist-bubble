@@ -1,20 +1,27 @@
-//! The dialog window (docs/specs.md, section 4.11; docs/plan.md, lot 4a): the first-run sign-in form,
-//! or an error with a Quit button. A borderless window with the app's rounded frame and shadow, its
-//! own close button and drag area, centered in the primary monitor's work area, as wide as
-//! `style::DIALOG_WIDTH` and as tall as its content. Widgets keep egui's look until the theme of
-//! lot 4b; the texts move to the Fluent catalogs then.
+//! The dialog window (docs/specs.md, section 4.11): the first-run sign-in form, or an error with a
+//! Quit button. A borderless window with the app's rounded frame and shadow, its own close button
+//! and drag area, centered in the primary monitor's work area, as wide as `theme::DIALOG_WIDTH`
+//! and as tall as its content. Drawn with the tokens and widgets of docs/design.md, in the
+//! language of the `I18n` it is given.
 
+use std::path::{Path, PathBuf};
+
+use bubble_core::SignInFailure;
 use eframe::egui::{
-    self, Button, CornerRadius, FontFamily, Id, Key, Label, Pos2, Rect, RichText, Sense, Stroke,
-    TextEdit, UiBuilder, Vec2, ViewportBuilder, ViewportCommand,
+    self, Align, CornerRadius, InnerResponse, Key, Layout, Pos2, Rect, Sense, Shape, Stroke,
+    StrokeKind, UiBuilder, Vec2, ViewportBuilder, ViewportCommand, epaint::RectShape,
 };
 use todoist_api::ApiToken;
 use tracing::{debug, warn};
 
-use crate::fonts;
 use crate::geometry::{self, PhysRect};
+use crate::i18n::{I18n, Msg};
 use crate::platform::{self, Platform};
-use crate::style;
+use crate::theme::{
+    BORDER_WIDTH, CLOSE_BUTTON_SIZE, DIALOG_PADDING, DIALOG_WIDTH, RADIUS_WINDOW, SPACE_2, SPACE_4,
+    SPACE_6, SPACE_8, Tokens, WINDOW_MARGIN,
+};
+use crate::widgets::{self, Button, Field};
 
 pub const INTEGRATIONS_URL: &str = "https://app.todoist.com/app/settings/integrations";
 
@@ -22,9 +29,6 @@ pub const INTEGRATIONS_URL: &str = "https://app.todoist.com/app/settings/integra
 const CONTENT_ESTIMATE: f32 = 260.0;
 /// Room for the content while it is measured: more than any dialog needs.
 const MEASURE_HEIGHT: f32 = 4000.0;
-const HEADING_SIZE: f32 = 16.0;
-const CLOSE_BUTTON: f32 = 24.0;
-const TOGGLE_WIDTH: f32 = 56.0;
 
 pub enum Content {
     SignIn(SignInForm),
@@ -33,11 +37,11 @@ pub enum Content {
 
 #[derive(Default)]
 pub struct SignInForm {
-    token: String,
-    show_token: bool,
+    pub token: String,
+    pub show_token: bool,
     /// The full sync that checks the token runs.
     pub checking: bool,
-    pub error: Option<String>,
+    pub error: Option<SignInFailure>,
     /// Opened because Todoist refused the stored token: closing the window keeps the app running.
     pub after_refusal: bool,
 }
@@ -51,46 +55,96 @@ impl SignInForm {
     }
 }
 
+/// What kept the app from starting.
+pub enum ErrorKind {
+    Keyring,
+    /// The settings file at this path cannot be read.
+    Settings(PathBuf),
+    Start,
+}
+
+/// The error itself, under the explanation.
+pub enum Detail {
+    /// From the OS or a library: shown in English, as in the log.
+    Text(String),
+    EngineStopped,
+}
+
 pub struct ErrorText {
-    pub heading: String,
-    /// What to do; empty when there is nothing to explain.
-    pub text: String,
-    pub detail: String,
+    pub kind: ErrorKind,
+    pub detail: Detail,
 }
 
 impl ErrorText {
     pub fn keyring(detail: String) -> Self {
         Self {
-            heading: "System keyring unavailable".to_owned(),
-            text: KEYRING_TEXT.to_owned(),
-            detail,
+            kind: ErrorKind::Keyring,
+            detail: Detail::Text(detail),
         }
     }
 
-    pub fn settings(path: &std::path::Path, detail: String) -> Self {
+    pub fn settings(path: &Path, detail: String) -> Self {
         Self {
-            heading: "Cannot read the settings".to_owned(),
-            text: format!(
-                "Fix or delete {}, then start Bubble for Todoist again.",
-                path.display()
-            ),
-            detail,
+            kind: ErrorKind::Settings(path.to_owned()),
+            detail: Detail::Text(detail),
         }
     }
 
     pub fn other(detail: String) -> Self {
         Self {
-            heading: "Bubble for Todoist cannot start".to_owned(),
-            text: String::new(),
-            detail,
+            kind: ErrorKind::Start,
+            detail: Detail::Text(detail),
+        }
+    }
+
+    pub fn engine_stopped() -> Self {
+        Self {
+            kind: ErrorKind::Start,
+            detail: Detail::EngineStopped,
+        }
+    }
+
+    /// The error in English, for the log.
+    pub fn log_line(&self) -> String {
+        let kind = match &self.kind {
+            ErrorKind::Keyring => "system keyring unavailable",
+            ErrorKind::Settings(_) => "cannot read the settings",
+            ErrorKind::Start => "cannot start",
+        };
+        let detail = match &self.detail {
+            Detail::Text(text) => text.as_str(),
+            Detail::EngineStopped => "the sync engine stopped",
+        };
+        format!("{kind}: {detail}")
+    }
+
+    fn heading(&self, i18n: &I18n) -> String {
+        i18n.text(match self.kind {
+            ErrorKind::Keyring => Msg::ErrorKeyringHeading,
+            ErrorKind::Settings(_) => Msg::ErrorSettingsHeading,
+            ErrorKind::Start => Msg::ErrorStartHeading,
+        })
+    }
+
+    /// What to do, when there is something to say.
+    fn explanation(&self, i18n: &I18n) -> Option<String> {
+        match &self.kind {
+            ErrorKind::Keyring => Some(i18n.text(Msg::keyring_text())),
+            ErrorKind::Settings(path) => Some(i18n.text_with(
+                Msg::ErrorSettingsText,
+                &[("path", &path.display().to_string())],
+            )),
+            ErrorKind::Start => None,
+        }
+    }
+
+    fn detail(&self, i18n: &I18n) -> String {
+        match &self.detail {
+            Detail::Text(text) => text.clone(),
+            Detail::EngineStopped => i18n.text(Msg::ErrorEngineStopped),
         }
     }
 }
-
-#[cfg(windows)]
-const KEYRING_TEXT: &str = "Bubble for Todoist keeps your Todoist token in Windows Credential Manager, which returned an error.";
-#[cfg(not(windows))]
-const KEYRING_TEXT: &str = "Bubble for Todoist keeps your Todoist token in the system keyring, through the Secret Service. Start and unlock a Secret Service provider, such as GNOME Keyring or KWallet, then start Bubble for Todoist again.";
 
 /// What the user asked for.
 pub enum Action {
@@ -137,7 +191,12 @@ impl Dialog {
 
     /// Draws the window into `ui`, which covers it. The first frame draws nothing: it fixes the
     /// window up, measures the content, then sizes and centers the window.
-    pub fn ui(&mut self, ui: &mut egui::Ui, platform: Option<&Platform>) -> Option<Action> {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        platform: Option<&Platform>,
+        i18n: &I18n,
+    ) -> Option<Action> {
         let ctx = ui.ctx().clone();
         self.frames += 1;
         let (ppp, close_requested) = ctx.input(|input| {
@@ -149,19 +208,10 @@ impl Dialog {
         });
 
         let frame = Rect::from_min_size(
-            ui.max_rect().min + Vec2::splat(style::DIALOG_MARGIN),
-            Vec2::new(
-                style::DIALOG_WIDTH,
-                self.content_height + 2.0 * style::DIALOG_PADDING,
-            ),
+            ui.max_rect().min + Vec2::splat(WINDOW_MARGIN),
+            Vec2::new(DIALOG_WIDTH, self.content_height + 2.0 * DIALOG_PADDING),
         );
-        let content = Rect::from_min_size(
-            frame.min + Vec2::splat(style::DIALOG_PADDING),
-            Vec2::new(
-                style::DIALOG_WIDTH - 2.0 * style::DIALOG_PADDING,
-                MEASURE_HEIGHT,
-            ),
-        );
+        let content = content_rect(frame.min);
 
         if self.frames == 1 {
             if let Some(platform) = platform {
@@ -170,9 +220,14 @@ impl Dialog {
                 }
             }
             self.content_height = ui
-                .scope_builder(UiBuilder::new().max_rect(content).invisible(), |ui| {
-                    self.content_ui(ui, false)
-                })
+                .scope_builder(
+                    UiBuilder::new()
+                        .id_salt("dialog-measure")
+                        .max_rect(content)
+                        .layout(content_layout())
+                        .invisible(),
+                    |ui| self.content_ui(ui, i18n, false),
+                )
                 .response
                 .rect
                 .height();
@@ -189,16 +244,20 @@ impl Dialog {
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
 
-        paint_frame(ui, frame);
+        paint_window_frame(ui.painter(), frame, Tokens::of(ui));
         // Added first, so every widget drawn over it wins the pointer.
-        let drag = ui.interact(frame, Id::unique("dialog-drag"), Sense::drag());
+        let drag = ui.interact(frame, ui.make_persistent_id("dialog-drag"), Sense::drag());
         if drag.drag_started() {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
 
-        let inner = ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
-            self.content_ui(ui, first_shown)
-        });
+        let inner = ui.scope_builder(
+            UiBuilder::new()
+                .id_salt("dialog-content")
+                .max_rect(content)
+                .layout(content_layout()),
+            |ui| self.content_ui(ui, i18n, first_shown),
+        );
         let mut action = inner.inner;
         let height = inner.response.rect.height();
         if (height - self.content_height).abs() > 0.5 {
@@ -206,23 +265,57 @@ impl Dialog {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(window_size(height)));
         }
 
-        let close = Rect::from_min_size(
-            Pos2::new(
-                frame.right() - style::DIALOG_PADDING / 2.0 - CLOSE_BUTTON,
-                frame.top() + style::DIALOG_PADDING / 2.0,
-            ),
-            Vec2::splat(CLOSE_BUTTON),
-        );
-        if ui
-            .put(
-                close,
-                Button::new(RichText::new("×").size(HEADING_SIZE)).frame(false),
-            )
-            .clicked()
-        {
+        if widgets::close_button(ui, close_button_rect(frame), &i18n.text(Msg::Close)).clicked() {
             action = Some(self.close_action());
         }
         action
+    }
+
+    /// Draws the window's frame and content at the cursor of `ui`, as the gallery shows it.
+    /// Actions are ignored. `id_salt` tells the previews of one `Ui` apart.
+    pub fn preview(&mut self, ui: &mut egui::Ui, i18n: &I18n, id_salt: &str) {
+        let tokens = Tokens::of(ui);
+        let origin = ui.cursor().min;
+        let painter = ui.painter().clone();
+        let background = [
+            painter.add(Shape::Noop),
+            painter.add(Shape::Noop),
+            painter.add(Shape::Noop),
+        ];
+        let InnerResponse { response, .. } = ui.scope_builder(
+            UiBuilder::new()
+                .id_salt(id_salt)
+                .max_rect(content_rect(origin))
+                .layout(content_layout()),
+            |ui| self.content_ui(ui, i18n, false),
+        );
+        let frame = Rect::from_min_size(
+            origin,
+            Vec2::new(DIALOG_WIDTH, response.rect.height() + 2.0 * DIALOG_PADDING),
+        );
+        let corner = CornerRadius::same(RADIUS_WINDOW);
+        for (index, shadow) in background.into_iter().zip(tokens.shadow.window) {
+            painter.set(index, shadow.as_shape(frame, corner));
+        }
+        painter.set(
+            background[2],
+            RectShape::new(
+                frame,
+                corner,
+                tokens.color.surface,
+                Stroke::new(BORDER_WIDTH, tokens.color.hairline),
+                StrokeKind::Inside,
+            ),
+        );
+        widgets::close_button(ui, close_button_rect(frame), &i18n.text(Msg::Close));
+        // Moves the cursor below the frame.
+        ui.allocate_rect(
+            Rect::from_min_max(
+                frame.min,
+                Pos2::new(frame.right(), frame.bottom() + SPACE_8),
+            ),
+            Sense::hover(),
+        );
     }
 
     fn close_action(&self) -> Action {
@@ -241,117 +334,137 @@ impl Dialog {
         }
     }
 
-    fn content_ui(&mut self, ui: &mut egui::Ui, focus_field: bool) -> Option<Action> {
-        ui.style_mut().interaction.selectable_labels = false;
-        ui.visuals_mut().override_text_color = Some(style::TEXT);
+    fn content_ui(&mut self, ui: &mut egui::Ui, i18n: &I18n, focus_field: bool) -> Option<Action> {
+        // Spaces come from the tokens only.
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
         match &mut self.content {
-            Content::SignIn(form) => sign_in_ui(ui, form, focus_field),
-            Content::Error(text) => error_ui(ui, text),
+            Content::SignIn(form) => sign_in_ui(ui, form, i18n, focus_field),
+            Content::Error(text) => error_ui(ui, text, i18n),
         }
     }
 }
 
-fn sign_in_ui(ui: &mut egui::Ui, form: &mut SignInForm, focus_field: bool) -> Option<Action> {
-    heading(ui, "Connect to Todoist");
-    ui.add_space(8.0);
-    ui.add(
-        Label::new(
-            "Bubble for Todoist needs your personal API token. Copy it from Todoist: Settings, Integrations, Developer.",
-        )
-        .wrap(),
-    );
-    ui.add_space(4.0);
-    ui.hyperlink_to("Open Todoist integrations settings", INTEGRATIONS_URL);
-    ui.add_space(16.0);
+fn sign_in_ui(
+    ui: &mut egui::Ui,
+    form: &mut SignInForm,
+    i18n: &I18n,
+    focus_field: bool,
+) -> Option<Action> {
+    widgets::heading(ui, &i18n.text(Msg::SignInHeading));
+    ui.add_space(SPACE_4);
+    widgets::paragraph(ui, &i18n.text(Msg::SignInIntro));
+    ui.add_space(SPACE_2);
+    widgets::link(ui, &i18n.text(Msg::SignInLink), INTEGRATIONS_URL);
+    ui.add_space(SPACE_8);
     if form.after_refusal {
-        ui.add(Label::new("Todoist no longer accepts the saved token. Enter a new one.").wrap());
-        ui.add_space(8.0);
+        widgets::paragraph(ui, &i18n.text(Msg::SignInTokenRejected));
+        ui.add_space(SPACE_4);
     }
 
-    ui.label("API token");
+    widgets::field_label(ui, &i18n.text(Msg::SignInTokenLabel));
+    ui.add_space(SPACE_2);
+    let toggle = i18n.text(if form.show_token {
+        Msg::SignInHide
+    } else {
+        Msg::SignInShow
+    });
     let field = ui
-        .horizontal(|ui| {
-            let width = ui.available_width() - TOGGLE_WIDTH - ui.spacing().item_spacing.x;
-            let field = ui.add_enabled(
-                !form.checking,
-                TextEdit::singleline(&mut form.token)
-                    .password(!form.show_token)
-                    .desired_width(width),
-            );
-            let toggle = if form.show_token { "Hide" } else { "Show" };
-            if ui
-                .add_sized([TOGGLE_WIDTH, field.rect.height()], Button::new(toggle))
-                .clicked()
-            {
-                form.show_token = !form.show_token;
-            }
-            field
+        .add_enabled_ui(!form.checking, |ui| {
+            Field::new(&mut form.token, "api-token")
+                .password(!form.show_token)
+                .toggle(toggle)
+                .show(ui)
         })
         .inner;
-    if focus_field {
-        field.request_focus();
+    if field.toggle_clicked {
+        form.show_token = !form.show_token;
     }
-    let submitted = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-    if let Some(error) = &form.error {
-        ui.add_space(4.0);
-        let color = ui.visuals().error_fg_color;
-        ui.add(Label::new(RichText::new(error).color(color)).wrap());
+    if focus_field {
+        field.response.request_focus();
+    }
+    let submitted = field.response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+    if let Some(failure) = &form.error {
+        ui.add_space(SPACE_2);
+        widgets::error_line(ui, &failure_message(failure, i18n));
     }
 
-    ui.add_space(16.0);
+    ui.add_space(SPACE_8);
     let token = form.token.trim();
     let ready = !form.checking && !token.is_empty();
-    let label = if form.checking {
-        "Checking…"
+    let label = i18n.text(if form.checking {
+        Msg::SignInChecking
     } else {
-        "Connect"
-    };
-    let clicked = ui.add_enabled(ready, Button::new(label)).clicked();
+        Msg::SignInConnect
+    });
+    let clicked = ui.add_enabled(ready, Button::primary(label)).clicked();
     (ready && (clicked || submitted)).then(|| Action::Connect(ApiToken::new(token)))
 }
 
-fn error_ui(ui: &mut egui::Ui, text: &ErrorText) -> Option<Action> {
-    heading(ui, &text.heading);
-    if !text.text.is_empty() {
-        ui.add_space(8.0);
-        ui.add(Label::new(text.text.as_str()).wrap());
+fn error_ui(ui: &mut egui::Ui, text: &ErrorText, i18n: &I18n) -> Option<Action> {
+    widgets::heading(ui, &text.heading(i18n));
+    if let Some(explanation) = text.explanation(i18n) {
+        ui.add_space(SPACE_4);
+        widgets::paragraph(ui, &explanation);
     }
-    ui.add_space(12.0);
-    ui.add(
-        Label::new(RichText::new(&text.detail).monospace())
-            .wrap()
-            .selectable(true),
-    );
-    ui.add_space(16.0);
-    ui.button("Quit").clicked().then_some(Action::Quit)
+    ui.add_space(SPACE_6);
+    widgets::detail(ui, &text.detail(i18n));
+    ui.add_space(SPACE_8);
+    ui.add(Button::primary(i18n.text(Msg::Quit)))
+        .clicked()
+        .then_some(Action::Quit)
 }
 
-fn heading(ui: &mut egui::Ui, text: &str) {
-    ui.label(
-        RichText::new(text)
-            .family(FontFamily::Name(fonts::SEMIBOLD.into()))
-            .size(HEADING_SIZE),
-    );
+pub fn failure_message(failure: &SignInFailure, i18n: &I18n) -> String {
+    match failure {
+        SignInFailure::Refused => i18n.text(Msg::SignInRefused),
+        SignInFailure::Unreachable => i18n.text(Msg::SignInUnreachable),
+        SignInFailure::Other(err) => i18n.text_with(Msg::SignInFailed, &[("error", err)]),
+    }
 }
 
-fn paint_frame(ui: &egui::Ui, frame: Rect) {
-    let corner = CornerRadius::same(style::RADIUS_WINDOW);
-    for shadow in style::SHADOW_WINDOW {
-        ui.painter().add(shadow.as_shape(frame, corner));
+/// A window's visible frame: its two shadows, `surface` and a `hairline` border.
+pub fn paint_window_frame(painter: &egui::Painter, frame: Rect, tokens: &Tokens) {
+    let corner = CornerRadius::same(RADIUS_WINDOW);
+    for shadow in tokens.shadow.window {
+        painter.add(shadow.as_shape(frame, corner));
     }
-    ui.painter().rect(
+    painter.rect(
         frame,
         corner,
-        style::SURFACE,
-        Stroke::new(1.0, style::HAIRLINE),
-        egui::StrokeKind::Inside,
+        tokens.color.surface,
+        Stroke::new(BORDER_WIDTH, tokens.color.hairline),
+        StrokeKind::Inside,
     );
+}
+
+/// The content area of a frame whose top-left corner is `origin`, as tall as any content.
+/// Top to bottom, left-aligned, whatever the layout of the `Ui` the window is drawn in.
+fn content_layout() -> Layout {
+    Layout::top_down(Align::Min)
+}
+
+fn content_rect(origin: Pos2) -> Rect {
+    Rect::from_min_size(
+        origin + Vec2::splat(DIALOG_PADDING),
+        Vec2::new(DIALOG_WIDTH - 2.0 * DIALOG_PADDING, MEASURE_HEIGHT),
+    )
+}
+
+/// The close button, in the frame's top-right corner, half the padding from its edges.
+fn close_button_rect(frame: Rect) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(
+            frame.right() - DIALOG_PADDING / 2.0 - CLOSE_BUTTON_SIZE,
+            frame.top() + DIALOG_PADDING / 2.0,
+        ),
+        Vec2::splat(CLOSE_BUTTON_SIZE),
+    )
 }
 
 fn window_size(content_height: f32) -> Vec2 {
     Vec2::new(
-        style::DIALOG_WIDTH + 2.0 * style::DIALOG_MARGIN,
-        content_height + 2.0 * (style::DIALOG_PADDING + style::DIALOG_MARGIN),
+        DIALOG_WIDTH + 2.0 * WINDOW_MARGIN,
+        content_height + 2.0 * (DIALOG_PADDING + WINDOW_MARGIN),
     )
 }
 
