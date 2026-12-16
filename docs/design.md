@@ -2,7 +2,7 @@
 
 Version 0.1 of the visual design, written on 2026-12-15 with the project owner. It completes `docs/specs.md`, which defines the windows, their layout and their behavior; this document defines how they look.
 
-Code tokens: `crates/app/src/theme.rs`, to be created with the app crate. Every token below exists there under the same name, with a light and a dark value; a change to one is made in both, in the same change. Components use tokens only, never a raw color, size, radius or shadow.
+Code tokens: `crates/app/src/theme.rs`. Every token below exists there under the same name, with a light and a dark value; a change to one is made in both, in the same change. Components use tokens only, never a raw color, size, radius or shadow. The shared components live in `crates/app/src/widgets.rs`; `todoist-bubble --gallery` shows each of them in every state, the first-run and error windows, and every token, in light and dark, in English and French.
 
 Mockups: the canvas "Bubble for Todoist UI mockups" (`https://claude.ai/artifact/ThczKjvbUTeo1X2BotE8BR`, private to the owner). Mockup icons are hand-drawn stand-ins for the Phosphor icons named below.
 
@@ -41,7 +41,7 @@ Neutrals are warm, tinted slightly toward the graphite accent; there is no pure 
 | `on_badge`       | `#FFFFFF` | `#FFFFFF` | Badge number                                                             | 4.75:1                                                                 |
 | `status_offline` | `#8A847D` | `#8A847D` | Offline dot on the bubble and the tray icon                              | A defined state (spec 4.2)                                             |
 | `status_failed`  | `#C46A0A` | `#C46A0A` | Failed-changes dot, warning icons                                        | A defined state (spec 4.2)                                             |
-| `danger`         | `#BF3830` | `#E8675F` | Sign out, Discard                                                        | Text buttons only, never a filled button                               |
+| `danger`         | `#BF3830` | `#E8675F` | Sign out, Discard, the sign-in error line                                | Text only, never a filled button; 5.36:1 and 5.29:1 on `surface`       |
 
 Checkbox fill: the priority color at 12% opacity in light mode and 14% in dark mode for p1 to p3; when a task is being completed, the full priority color with a check in `surface`.
 
@@ -49,11 +49,11 @@ Accent budget: per window, the accent appears on at most the focus ring, the act
 
 ## Typography
 
-| Family                                                                                                                                                                                         | Token     | Use        | Why                                          |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | ---------- | -------------------------------------------- |
-| System UI font, loaded at runtime: Segoe UI Variable or Segoe UI on Windows; the desktop's default UI font on Linux, found through fontconfig, with Noto Sans then egui's default as fallbacks | `font_ui` | Everything | Owner decision: native feel, nothing bundled |
+| Family                                                                                                                                                                                                                               | Token     | Use        | Why                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------- | ---------- | -------------------------------------------- |
+| System UI font, loaded at runtime: Segoe UI Variable Text on Windows, or Segoe UI where it is absent (Windows 10); the desktop's default UI font on Linux, found through fontconfig, with Noto Sans then egui's default as fallbacks | `font_ui` | Everything | Owner decision: native feel, nothing bundled |
 
-Two weights only, regular and semibold: egui loads each weight as a separate font file, so the app loads the regular and semibold files of the system family (on Windows `segoeui.ttf` and `seguisb.ttf`).
+Two weights only, regular and semibold. On Windows both come from the variable Segoe UI Variable file, at weights 400 and 600 and its Text optical size; with a static family, the app loads its regular and semibold files (`segoeui.ttf` and `seguisb.ttf` for Segoe UI). The Phosphor icon font is a family of its own and never stands in for a text glyph.
 
 | Token               | Size | Line height | Weight                    | Use                                                         |
 | ------------------- | ---- | ----------- | ------------------------- | ----------------------------------------------------------- |
@@ -65,7 +65,7 @@ Two weights only, regular and semibold: egui loads each weight as a separate fon
 | `type_meta`         | 12   | 16          | regular                   | Meta line, section dates, footer, field labels, captions    |
 | `type_badge`        | 11   | 14          | semibold, tabular figures | Badge, keyboard keys                                        |
 
-Sizes are in logical pixels and follow the OS display scaling. Counts use tabular figures.
+Sizes are in logical pixels and follow the OS display scaling. Counts use tabular figures where the font draws them by default: egui cannot turn on an OpenType feature such as `tnum`.
 
 ## Spacing and density
 
@@ -159,8 +159,16 @@ The application mark is our own: a rounded check with a small dot, in `on_accent
 - Empty states: an Upcoming day with no task shows "Nothing due" under its header. An empty Today tab shows "Nothing left for today." with a "See upcoming tasks" button.
 - Footer: sync status on the left (`CloudCheck` "Synced at …", `CloudSlash` "Offline, N changes queued"); the "N failed changes" entry in `date_tomorrow` with `Warning`; settings button on the right.
 - Failed changes list: replaces tabs and list; a back button and the title "Failed changes" with a count; each entry shows the kind of change, the task, the error with a `Warning` icon, then Discard on the left in `danger` and Retry on the right.
-- Settings rows: label on the left, control on the right, hairline below. Switches: 36×20, `priority_4` track when off, `accent` when on. Segmented controls: selected item filled with `accent`. Destructive actions are text buttons in `danger`, on their own row.
-- Primary button: `accent` fill, `on_accent` text, one per window at most. Secondary button: `surface_sunken` fill with a `border_control` border.
+- Settings rows: label on the left, control (switch, segmented control, dropdown) on the right, hairline below. Destructive actions are text buttons in `danger`, on their own row.
+- Buttons: 32 px high (28 px compact), 12 px side padding, `type_section` label, `radius_control`, as wide as their label. Primary: `accent` fill, `on_accent` label, one per window at most. Secondary: `surface_sunken` fill with a 1 px `border_control` border, `text` label.
+- Interaction states: on hover the primary fill mixes 12% toward `surface` and the secondary fill turns `hairline`; pressed, the mix is 20% and the secondary fill turns `border_control`. A disabled control is drawn whole at 40% opacity. Keyboard focus adds a 2 px `accent` ring outside the control.
+- Field: 34 px high, `surface_sunken` fill with a 1 px `border_control` border, replaced by the 2 px `accent` ring while it has focus; 10 px side padding, `type_control` text, placeholder in `text_muted`, `radius_control`. Its label sits `space_2` above it, in `type_meta` and `text_muted`. A field can hold a text button at its right end, such as Show/Hide in the token field: `type_control` in `text_muted`, `text` on hover.
+- Switch: 36×20, `radius_round`, a 16 px knob in `surface`; the track is `priority_4` when off and `accent` when on.
+- Segmented control: 28 px high, a `surface_sunken` container with a `border_control` border and `radius_control`; items are inset by 2 px, as wide as the widest label, with `radius_inner`. The selected item is `accent` with `on_accent` text; an unselected item gets a `hairline` fill on hover.
+- Dropdown: closed, it looks like a field with `CaretDown` at its right end. The open list is `surface_raised` with `radius_menu`, `shadow_menu` and a `hairline` border, inset by 4 px, with 28 px items in `type_control`; the hovered item is `surface_sunken` and the selected one shows `Check` at its right end.
+- Window close button: `X` at 16 px in `text_muted`, centered in a 24 px square in the top-right corner, `surface_sunken` with `radius_control` on hover.
+- Link: `type_control` in `text`, always underlined, with a pointer cursor.
+- First-run and error windows: the heading in `type_window_title`, text in `type_control`. The sign-in error line is `type_control` in `danger`; an error detail is `type_meta` in `text_muted`, selectable, in the UI font. Connect is a primary button aligned left, as wide as its label; the error windows' Quit is a primary button.
 
 ## Dark mode
 
