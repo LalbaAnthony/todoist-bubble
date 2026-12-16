@@ -1,21 +1,27 @@
-//! `todoist-bubble --gallery`: every shared widget in each state, the first-run and error windows,
-//! the strings, and every token of docs/design.md, in light or dark and in English or French.
-//! A developer tool: it reads no settings, keyring or cache, and its own labels stay in English.
+//! `todoist-bubble --gallery`: every shared widget in each state, the bubble, the panel, the
+//! first-run and error windows, the strings, and every token of docs/design.md, in light or dark and
+//! in English or French. A developer tool: it reads no settings, keyring or cache, and its own
+//! labels stay in English.
 
 use std::path::Path;
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use bubble_core::{BubbleSize, LogLevel, SignInFailure};
+use bubble_core::{Auth, BubbleSize, Lists, LogLevel, SignInFailure, Snapshot, TodayView};
+use chrono::{NaiveDate, TimeZone, Utc};
 use eframe::egui::{
     Align, Color32, CornerRadius, Frame, Grid, Layout, Margin, Pos2, Rect, ScrollArea, Sense,
     Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder,
 };
 
-use crate::dialog::{Content, Dialog, ErrorText, SignInForm};
+use crate::bubble::{self, BubbleLook, StatusMark};
+use crate::dialog::{self, Content, Dialog, ErrorText, SignInForm};
 use crate::i18n::{self, I18n, Locale, Msg};
+use crate::panel_view::{self, FooterStatus, PanelData};
 use crate::theme::{self, Mode, Palette, Tokens, TypeToken};
+use crate::ui_state::Tab;
 use crate::widgets::{self, Button, Dropdown, Field, Segmented, State, Switch, icon};
-use crate::{fonts, stderr_log};
+use crate::{demo, fonts, stderr_log};
 
 const TITLE: &str = "Bubble for Todoist widget gallery";
 /// Width of a field or a dropdown in the gallery.
@@ -68,6 +74,17 @@ struct Gallery {
     level: LogLevel,
     sign_in: Vec<(&'static str, Dialog)>,
     errors: Vec<(&'static str, Dialog)>,
+    panels: Vec<PanelSample>,
+    /// The panel samples' data in the current language.
+    panel_data: Option<(Locale, Vec<Option<PanelData>>)>,
+}
+
+/// A panel preview: its lists, its footer and the tab it shows.
+struct PanelSample {
+    name: &'static str,
+    lists: Option<Arc<Lists>>,
+    footer: FooterStatus,
+    tab: Tab,
 }
 
 impl Gallery {
@@ -84,6 +101,8 @@ impl Gallery {
             level: LogLevel::Info,
             sign_in: sign_in_samples(),
             errors: error_samples(),
+            panels: panel_samples(),
+            panel_data: None,
         }
     }
 
@@ -351,6 +370,111 @@ impl Gallery {
             });
     }
 
+    fn bubbles(&self, ui: &mut Ui) {
+        section(ui, "Bubble");
+        let color = Tokens::of(ui).color.text_muted;
+        let rest = |size, badge: Option<&str>| BubbleLook {
+            size,
+            badge: badge.map(str::to_owned),
+            status: None,
+            hovered: false,
+            pressed: false,
+        };
+        let samples = [
+            ("S, 3 due", rest(BubbleSize::S, Some("3"))),
+            ("M, 12 due", rest(BubbleSize::M, Some("12"))),
+            (
+                "L, over 99",
+                rest(BubbleSize::L, bubble::badge_text(140).as_deref()),
+            ),
+            ("M, nothing due", rest(BubbleSize::M, None)),
+            (
+                "M, offline",
+                BubbleLook {
+                    status: Some(StatusMark::Offline),
+                    ..rest(BubbleSize::M, Some("5"))
+                },
+            ),
+            (
+                "M, hover",
+                BubbleLook {
+                    hovered: true,
+                    ..rest(BubbleSize::M, Some("5"))
+                },
+            ),
+            (
+                "M, pressed",
+                BubbleLook {
+                    pressed: true,
+                    ..rest(BubbleSize::M, Some("5"))
+                },
+            ),
+        ];
+        let cell = Vec2::splat(theme::BUBBLE_DISC_L + 2.0 * theme::BUBBLE_MARGIN);
+        ui.horizontal(|ui| {
+            for (name, look) in samples {
+                ui.vertical(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(cell, Sense::hover());
+                    bubble::paint(ui.painter(), rect.center(), &look, Tokens::of(ui));
+                    ui.label(theme::TYPE_META.rich(name, color));
+                });
+            }
+        });
+    }
+
+    fn panels(&mut self, ui: &mut Ui) {
+        section(ui, "Panel");
+        let locale = self.i18n.locale();
+        if self
+            .panel_data
+            .as_ref()
+            .is_none_or(|(built_for, _)| *built_for != locale)
+        {
+            let data = self
+                .panels
+                .iter()
+                .map(|sample| {
+                    sample
+                        .lists
+                        .as_ref()
+                        .map(|lists| PanelData::new(Arc::clone(lists), &self.i18n))
+                })
+                .collect();
+            self.panel_data = Some((locale, data));
+        }
+        let Some((_, data)) = &self.panel_data else {
+            return;
+        };
+        let color = Tokens::of(ui).color.text_muted;
+        let size = Vec2::from(theme::PANEL_SIZE);
+        let mut samples = self.panels.iter_mut().zip(data).peekable();
+        while samples.peek().is_some() {
+            ui.horizontal_top(|ui| {
+                for (sample, data) in samples.by_ref().take(2) {
+                    ui.vertical(|ui| {
+                        ui.label(theme::TYPE_META.rich(sample.name, color));
+                        ui.add_space(theme::SPACE_4);
+                        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                        dialog::paint_window_frame(ui.painter(), rect, Tokens::of(ui));
+                        ui.push_id(sample.name, |ui| {
+                            panel_view::show(
+                                ui,
+                                rect,
+                                data.as_ref(),
+                                &mut sample.tab,
+                                &sample.footer,
+                                &self.i18n,
+                                false,
+                            );
+                        });
+                    });
+                    ui.add_space(theme::WINDOW_MARGIN);
+                }
+            });
+            ui.add_space(theme::WINDOW_MARGIN);
+        }
+    }
+
     fn dialogs(&mut self, ui: &mut Ui) {
         section(ui, "First-run window");
         previews(ui, &mut self.sign_in, &self.i18n);
@@ -393,6 +517,8 @@ impl eframe::App for Gallery {
                     self.dropdowns(ui);
                     self.window_parts(ui);
                     self.icons(ui);
+                    self.bubbles(ui);
+                    self.panels(ui);
                     self.dialogs(ui);
                     self.strings(ui);
                     tokens_section(ui);
@@ -507,6 +633,96 @@ fn previews(ui: &mut Ui, dialogs: &mut [(&'static str, Dialog)], i18n: &I18n) {
             }
         });
     }
+}
+
+/// The panel in its states, around a fixed day so that the previews do not change.
+fn panel_samples() -> Vec<PanelSample> {
+    let today = NaiveDate::from_ymd_opt(2025, 12, 15).unwrap_or_default();
+    let timezone = chrono_tz::UTC;
+    let full = Arc::new(demo::sample_lists(today, timezone));
+    let all_clear = Arc::new(Lists {
+        today: TodayView::default(),
+        ..(*full).clone()
+    });
+    let nothing_due = Arc::new(Lists {
+        today: TodayView::default(),
+        upcoming: full
+            .upcoming
+            .iter()
+            .map(|day| bubble_core::UpcomingDay {
+                day: day.day,
+                tasks: Vec::new(),
+            })
+            .collect(),
+        ..(*full).clone()
+    });
+    let footer = |snapshot: Snapshot, syncing_for| {
+        panel_view::footer_status(&snapshot, syncing_for, timezone)
+    };
+    let snapshot = Snapshot {
+        auth: Auth::SignedIn,
+        syncing: false,
+        offline: false,
+        last_synced_at: Utc.with_ymd_and_hms(2025, 12, 15, 14, 5, 0).single(),
+        last_error: None,
+        badge_count: 7,
+    };
+    vec![
+        PanelSample {
+            name: "Today, synced",
+            lists: Some(Arc::clone(&full)),
+            footer: footer(snapshot.clone(), None),
+            tab: Tab::Today,
+        },
+        PanelSample {
+            name: "Upcoming, syncing for over 1 s",
+            lists: Some(full),
+            footer: footer(
+                Snapshot {
+                    syncing: true,
+                    ..snapshot.clone()
+                },
+                Some(Duration::from_secs(2)),
+            ),
+            tab: Tab::Upcoming,
+        },
+        PanelSample {
+            name: "Today all clear, offline",
+            lists: Some(all_clear),
+            footer: footer(
+                Snapshot {
+                    offline: true,
+                    ..snapshot.clone()
+                },
+                None,
+            ),
+            tab: Tab::Today,
+        },
+        PanelSample {
+            name: "Upcoming with nothing due, token refused",
+            lists: Some(nothing_due),
+            footer: footer(
+                Snapshot {
+                    auth: Auth::Refused,
+                    ..snapshot.clone()
+                },
+                None,
+            ),
+            tab: Tab::Upcoming,
+        },
+        PanelSample {
+            name: "Before the first sync",
+            lists: None,
+            footer: footer(
+                Snapshot {
+                    last_synced_at: None,
+                    ..snapshot
+                },
+                None,
+            ),
+            tab: Tab::Today,
+        },
+    ]
 }
 
 fn sign_in_samples() -> Vec<(&'static str, Dialog)> {
@@ -754,14 +970,31 @@ fn tokens_section(ui: &mut Ui) {
             });
             ui.add_space(theme::WINDOW_MARGIN);
         }
-        for (name, disc) in [
-            ("S", theme::BUBBLE_DISC_S),
-            ("M", theme::BUBBLE_DISC_M),
-            ("L", theme::BUBBLE_DISC_L),
+        for (name, disc, shadow) in [
+            (
+                "shadow_bubble, S",
+                theme::BUBBLE_DISC_S,
+                current.shadow.bubble,
+            ),
+            (
+                "shadow_bubble, M",
+                theme::BUBBLE_DISC_M,
+                current.shadow.bubble,
+            ),
+            (
+                "shadow_bubble, L",
+                theme::BUBBLE_DISC_L,
+                current.shadow.bubble,
+            ),
+            (
+                "shadow_bubble_hover, M",
+                theme::BUBBLE_DISC_M,
+                current.shadow.bubble_hover,
+            ),
         ] {
             ui.vertical(|ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(disc), Sense::hover());
-                for layer in current.shadow.bubble {
+                for layer in shadow {
                     ui.painter().add(Shape::from(
                         layer.as_shape(rect, CornerRadius::same(theme::RADIUS_ROUND)),
                     ));
@@ -776,10 +1009,7 @@ fn tokens_section(ui: &mut Ui) {
                     color.on_accent,
                 );
                 ui.add_space(theme::SPACE_4);
-                ui.label(
-                    theme::TYPE_META
-                        .rich(format!("shadow_bubble, {name} {disc}"), color.text_muted),
-                );
+                ui.label(theme::TYPE_META.rich(format!("{name} {disc}"), color.text_muted));
             });
             ui.add_space(theme::SPACE_10);
         }
@@ -809,6 +1039,30 @@ fn tokens_section(ui: &mut Ui) {
         ("icon_size", theme::ICON_SIZE),
         ("icon_size_footer", theme::ICON_SIZE_FOOTER),
         ("icon_size_meta", theme::ICON_SIZE_META),
+        ("icon_size_meta_small", theme::ICON_SIZE_META_SMALL),
+        ("panel_width", theme::PANEL_SIZE[0]),
+        ("panel_height", theme::PANEL_SIZE[1]),
+        ("panel_min_width", theme::PANEL_MIN_SIZE[0]),
+        ("panel_min_height", theme::PANEL_MIN_SIZE[1]),
+        ("panel_gap", theme::PANEL_GAP),
+        ("resize_band", theme::RESIZE_BAND),
+        ("tab_underline", theme::TAB_UNDERLINE),
+        ("checkbox_ring_width", theme::CHECKBOX_RING_WIDTH),
+        ("empty_state_padding_y", theme::EMPTY_STATE_PADDING_Y),
+        ("bubble_margin", theme::BUBBLE_MARGIN),
+        ("bubble_mark_ratio", theme::BUBBLE_MARK_RATIO),
+        ("bubble_pressed_darken", theme::BUBBLE_PRESSED_DARKEN),
+        ("badge_height_s", theme::BADGE_HEIGHT_S),
+        ("badge_height_m", theme::BADGE_HEIGHT_M),
+        ("badge_height_l", theme::BADGE_HEIGHT_L),
+        ("badge_padding_x", theme::BADGE_PADDING_X),
+        ("badge_offset", theme::BADGE_OFFSET),
+        ("status_dot_size", theme::STATUS_DOT_SIZE),
+        ("status_dot_offset", theme::STATUS_DOT_OFFSET),
+        ("mark_ring_width", theme::MARK_RING_WIDTH),
+        ("motion_open", theme::MOTION_OPEN),
+        ("motion_close", theme::MOTION_CLOSE),
+        ("motion_open_scale", theme::MOTION_OPEN_SCALE),
         ("border_width", theme::BORDER_WIDTH),
         ("focus_ring_width", theme::FOCUS_RING_WIDTH),
         ("hover_mix", theme::HOVER_MIX),
