@@ -138,13 +138,13 @@ Done when: the first-run window uses the tokens, in light and dark, in English a
 
 Goal: the first usable version: the bubble shows the count and the panel lists the real tasks.
 
-- [ ] Bubble window: disc, mark, badge, status dots, sizes S, M and L.
-- [ ] Drag, snap, position saved, fallback when its monitor is gone.
-- [ ] Panel anchored to the bubble, resizable with its size saved, closed on focus loss, `Esc` or a bubble click.
-- [ ] Tabs Today and Upcoming with counts, section headers, task rows, empty states.
-- [ ] Footer with the sync status.
-- [ ] Refresh when the panel opens and every 60 s.
-- [ ] Open and close motion, off when the OS disables animations.
+- [x] Bubble window: disc, mark, badge, status dots, sizes S, M and L.
+- [x] Drag, snap, position saved, fallback when its monitor is gone.
+- [x] Panel anchored to the bubble, resizable with its size saved, closed on focus loss, `Esc` or a bubble click.
+- [x] Tabs Today and Upcoming with counts, section headers, task rows, empty states.
+- [x] Footer with the sync status.
+- [x] Refresh when the panel opens and every 60 s.
+- [x] Open and close motion, off when the OS disables animations.
 
 Done when: the panel matches the mockups with real data, on Windows and Linux.
 
