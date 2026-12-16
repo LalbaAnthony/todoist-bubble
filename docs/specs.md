@@ -65,7 +65,7 @@ Only one instance runs at a time: launching the application again brings the run
 - Size: setting S, M or L (40, 52, 64 px, scaled by the OS display scaling), default M.
 - Left click opens the panel, a second click closes it. A press followed by a move of more than 4 px is a drag.
 - Dragging moves the bubble; on release it snaps to the nearest left or right edge of the monitor's work area, keeping its vertical position.
-- The position is remembered as a monitor and an offset. If that monitor is gone at startup, the bubble goes to the bottom-right corner of the primary monitor.
+- The position is remembered as the monitor's system name and the disc's offset in physical pixels from the top-left corner of that monitor's work area, and kept inside the work area at startup. Without a saved position, or when that monitor is gone at startup, the bubble goes to the bottom-right corner of the primary monitor's work area.
 - Right click opens the same menu as the tray icon.
 - Hidden while the foreground window covers the whole monitor the bubble is on (fullscreen game, video, presentation), shown again afterward. The tray and the hotkey keep working.
 - "Show bubble" toggle in the tray menu and in the settings, on by default. When off, the application is reached through the tray and the hotkey.
@@ -75,8 +75,9 @@ Only one instance runs at a time: launching the application again brings the run
 - Borderless, always-on-top window.
 - Opened from the bubble, it is anchored next to the bubble, on the side facing the center of the screen, kept inside the monitor's work area. Opened from the tray, it is anchored to the tray corner of the work area.
 - Layout from top to bottom: quick-add input, tabs `Today | Upcoming`, the active list, a footer with the sync status and the failed changes entry.
-- Resizable from its edges; the size is remembered. Default 380×560 px, minimum 320×400 px.
+- Resizable from its edges and corners, through the OS; the size is remembered and kept inside the work area. Default 380×560 px, minimum 320×400 px.
 - Closes on focus loss, on `Esc`, or on a click on the bubble.
+- Opens on the tab shown last, scrolled to the top, with the lists of the cache; it starts a sync (5.2), and the lists are read again after each sync while it is open.
 
 ### 4.4 Hotkey overlay
 
@@ -94,7 +95,7 @@ Only one instance runs at a time: launching the application again brings the run
 - Order: Todoist's order: tasks with a `day_order` first, by that order, then tasks without one (a negative `day_order`, `-1` in practice); ties by project, in the sidebar order with the Inbox first, then by position in the project (`child_order` along the parent chain, a subtask right after its parent). The Overdue section is ordered by due day first.
 - Overdue holds the tasks due on previous days: a task due earlier today stays in the Today section until midnight.
 - Subtasks are flat rows with a small `↳ parent title` hint, left out when the parent is not in the cache.
-- A row shows: a checkbox colored by priority, the title on one line, and a meta line with the due time, a recurring mark, the project name and the labels. A row with queued changes shows a pending-sync mark.
+- A row shows: a checkbox colored by priority, the title on one line, and a meta line with the due date or time, a recurring mark, the labels, the parent hint and the project name. Overdue rows show the day only (`Yesterday`, then the date), never the time; Today and Upcoming rows show the due time, if any, since their section header gives the day. When the meta line is too narrow, the parent hint is shortened then dropped, then the labels go from the last one; the date, the recurring mark and the project stay. A row with queued changes shows a pending-sync mark.
 - Tasks added offline by quick-add, not yet parsed by Todoist, appear in a Pending section at the top of the Today tab, with their raw text.
 - An Upcoming day with no task keeps its header and shows "Nothing due". An empty Today tab shows "Nothing left for today." with a button that opens the Upcoming tab.
 
@@ -159,14 +160,15 @@ A regular, decorated window, opened from the tray menu, the bubble menu and a se
 
 ### 4.12 Sync status and failed changes
 
-- The panel footer shows one of: `Synced at HH:MM`, `Offline, N changes queued`, `Syncing…`, `Authentication error`.
+- The panel footer shows the first that applies of: `Authentication error` while Todoist refuses the token; `Syncing…` once a sync has lasted 1 s, so that a quick sync does not flicker; `Offline`, followed by `, N changes queued` when changes wait; `Synced at HH:MM`, in the account timezone; `Not synced yet` before the first successful sync.
 - A change that Todoist refuses for good moves to the failed changes list, opened from the footer (`N failed changes`). Each entry shows the change, the error message, and the Retry and Discard actions. Nothing is dropped without the user's action.
 
 ### 4.13 Theme and language
 
 - The theme follows the OS light or dark setting, with the override in the settings. The OS setting is read once at startup (the Windows registry, the XDG desktop portal on Linux): a change made while the application runs applies at the next launch. When the OS gives no answer (no portal, no preference, an unreadable registry), the theme is dark.
 - The UI is in English and French, chosen from the OS locale with the override in the settings; any other locale falls back to English. All strings live in Fluent catalogs. Error details that come from the OS or a library stay in English, as in the log.
-- Times are shown in 24-hour format in French and 12-hour format in English.
+- Times are shown in 24-hour format in French (`09:30`) and 12-hour format in English (`9:30 AM`). Dates are abbreviated: `lun. 15 déc.` and `Mon 15 Dec` in section headers, with the full weekday name for the days after tomorrow (`Mercredi 17 déc.`, `Wednesday 17 Dec`), and `12 déc.`, `1er déc.`, `12 Dec` in rows.
+- The OS animation setting (Windows "Animation effects", GNOME "Animations" through the XDG desktop portal) is read once at startup too; when the OS gives no answer, the windows animate.
 
 ## 5. Todoist integration
 
@@ -181,7 +183,7 @@ A regular, decorated window, opened from the tray menu, the bubble menu and a se
 
 - `POST /api/v1/sync` with `resource_types` `["items", "projects", "labels", "user"]`.
 - First sync with `sync_token` `*` (full sync), then incremental syncs with the last `sync_token`.
-- Triggers: application start, opening the panel or the hotkey overlay, every 60 s in the background, and right after a replay.
+- Triggers: application start, opening the panel or the hotkey overlay, every 60 s in the background, and right after a replay. Opening the panel or the overlay starts the 60 s count again; it does not sync without a token or while a `retry_after` from Todoist runs.
 - A failed background sync is tried again at the next 60 s tick, or later when Todoist sends `retry_after`. A permanent error is tried again every 60 s too, and is logged when it first appears or changes. A network error marks the application offline until a sync succeeds.
 - The badge and the lists are read from the local cache only.
 - Tasks, projects and labels are kept with the full JSON Todoist sent. The `user` object is not, since it contains the API token.
@@ -259,6 +261,7 @@ All crates use edition 2024 and `publish = false`. The Rust version is pinned in
 | Single instance     | `tokio::net`: a named pipe on Windows, an abstract Unix socket on Linux                                  |
 | i18n                | Fluent (`fluent-bundle`, `unic-langid`) with `sys-locale`                                                |
 | OS theme            | `dark-light`, without its default features                                                               |
+| OS animations       | `zbus` on Linux, the XDG desktop portal's blocking client, in the version `dark-light` uses              |
 | Paths               | `directories`                                                                                            |
 | Logging             | `tracing`, `tracing-subscriber`, `tracing-appender`                                                      |
 | Tests               | `wiremock`, `tokio` test runtime                                                                         |
@@ -276,7 +279,7 @@ One SQLite database in WAL mode. Schema migrations, written with `rusqlite_migra
 | `labels`     | personal labels: id, name, `item_order`, raw JSON                                                                                                                                                                                                                                                                                            |
 | `operations` | queued and failed changes: id, `uuid`, kind, payload, local task id, state (`queued`, `in_flight`, `uncertain`, `failed`), attempts, last error, timestamps                                                                                                                                                                                  |
 | `id_map`     | local task id to Todoist id                                                                                                                                                                                                                                                                                                                  |
-| `kv`         | UI state: bubble position, window sizes                                                                                                                                                                                                                                                                                                      |
+| `kv`         | UI state: `bubble_position` (JSON: monitor name, offset in physical pixels), `panel_size` (JSON: width and height in logical pixels), `panel_tab` (`today` or `upcoming`)                                                                                                                                                                    |
 
 - A sync removes closed and deleted tasks, deleted projects and deleted labels; archived projects stay, for their names.
 - `due_day` is computed at sync time and computed again for every task when the account timezone changes.
@@ -437,17 +440,12 @@ License: MIT OR Apache-2.0.
 These points were set without an explicit decision and can be changed:
 
 - Tasks added offline appear in a Pending section at the top of the Today tab.
-- Empty Upcoming days keep their header with "Nothing due"; an empty Today tab offers to open the Upcoming tab.
 - The inline editor has Cancel and Save buttons besides the keyboard shortcuts.
-- The Overdue section is ordered by due date before Todoist's order.
 - The hotkey overlay closes on focus loss, like the panel.
 - Keyboard: in the hotkey overlay, `Tab` and arrows navigate, `Space` completes, `Enter` opens the editor; in the editor, `Ctrl+Enter` saves from the description, since `Enter` there inserts a line break.
-- Bubble marks: a grey dot while offline, an orange dot while failed changes exist, the badge capped at `99+`. The tray shows the count in its tooltip and has offline and error icon variants.
-- Panel anchoring: next to the bubble toward the center of the screen, or at the tray corner when opened from the tray.
-- The bubble snaps to the nearest left or right edge and returns to the bottom-right corner of the primary monitor when its monitor is gone.
+- The tray shows the count in its tooltip and has offline and error icon variants.
+- Panel anchoring at the tray corner when opened from the tray.
 - A warning in the date picker when a fixed date would remove a recurrence.
-- Time format: 24-hour in French, 12-hour in English.
-- "Today" follows the timezone of the Todoist account, not the OS.
 - The settings window is a regular, decorated window, not always-on-top.
 - Sign out clears the cache and the queue after a confirmation.
 - Task content is logged only at `debug` and `trace` levels.
