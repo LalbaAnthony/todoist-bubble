@@ -174,10 +174,19 @@ pub enum Msg {
     DateFull,
     /// Takes `date` and `time`.
     DateTime,
+    MenuOpenPanel,
+    MenuQuickAdd,
+    MenuShowBubble,
+    MenuOpenLogs,
+    /// Takes `count`, a number.
+    TrayTasksToday,
+    TrayNothingToday,
+    /// Takes `hotkey`.
+    TrayHotkeyUnavailable,
 }
 
 impl Msg {
-    pub const ALL: [Self; 92] = [
+    pub const ALL: [Self; 99] = [
         Self::Close,
         Self::Quit,
         Self::SignInHeading,
@@ -270,6 +279,13 @@ impl Msg {
         Self::Time,
         Self::DateFull,
         Self::DateTime,
+        Self::MenuOpenPanel,
+        Self::MenuQuickAdd,
+        Self::MenuShowBubble,
+        Self::MenuOpenLogs,
+        Self::TrayTasksToday,
+        Self::TrayNothingToday,
+        Self::TrayHotkeyUnavailable,
     ];
 
     pub fn id(self) -> &'static str {
@@ -366,6 +382,13 @@ impl Msg {
             Self::Time => "time",
             Self::DateFull => "date-full",
             Self::DateTime => "date-time",
+            Self::MenuOpenPanel => "menu-open-panel",
+            Self::MenuQuickAdd => "menu-quick-add",
+            Self::MenuShowBubble => "menu-show-bubble",
+            Self::MenuOpenLogs => "menu-open-logs",
+            Self::TrayTasksToday => "tray-tasks-today",
+            Self::TrayNothingToday => "tray-nothing-today",
+            Self::TrayHotkeyUnavailable => "tray-hotkey-unavailable",
         }
     }
 
@@ -392,6 +415,7 @@ impl Msg {
         args.set("message", "NOT_FOUND: Task not found");
         args.set("year", "2025");
         args.set("date", "Wed 17 Dec 2025");
+        args.set("hotkey", "Ctrl+Alt+Space");
         args
     }
 

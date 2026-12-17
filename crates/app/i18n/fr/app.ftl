@@ -212,3 +212,16 @@ date-full = { $weekday } { $day ->
 } { $month } { $year }
 # Une date du sélecteur avec son heure : mer. 17 déc. 2025 11:00.
 date-time = { $date } { $time }
+
+## Menus du tray et de la bulle (docs/specs.md, section 4.10)
+
+menu-open-panel = Ouvrir le panneau
+menu-quick-add = Ajout rapide
+menu-show-bubble = Afficher la bulle
+menu-open-logs = Ouvrir le dossier des journaux
+tray-tasks-today = { $count ->
+    [one] 1 tâche pour aujourd'hui
+   *[other] { $count } tâches pour aujourd'hui
+}
+tray-nothing-today = Plus rien pour aujourd'hui
+tray-hotkey-unavailable = Raccourci { $hotkey } indisponible

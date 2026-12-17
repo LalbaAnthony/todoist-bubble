@@ -206,3 +206,20 @@ time = { $hour12 }:{ $minute } { $period ->
 date-full = { $weekday } { $day } { $month } { $year }
 # A date from the date picker with its time: Wed 17 Dec 2025 11:00 AM.
 date-time = { $date } { $time }
+
+## Tray and bubble menus (docs/specs.md, section 4.10)
+
+menu-open-panel = Open panel
+# Opens the hotkey overlay.
+menu-quick-add = Quick add
+menu-show-bubble = Show bubble
+menu-open-logs = Open logs folder
+# Tray tooltip. $count: the badge count, 1 or more.
+tray-tasks-today = { $count ->
+    [one] 1 task for today
+   *[other] { $count } tasks for today
+}
+# Tray tooltip when the badge count is 0.
+tray-nothing-today = Nothing left for today
+# Tray tooltip. $hotkey: the hotkey as written in the settings.
+tray-hotkey-unavailable = Hotkey { $hotkey } unavailable

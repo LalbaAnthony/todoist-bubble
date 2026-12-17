@@ -1,8 +1,10 @@
-//! The windows of a normal launch. The root viewport is the bubble, with its panel (docs/plan.md,
-//! lot 5), hidden until a token is accepted. The dialog window is a deferred viewport, so it keeps
-//! its own frame rate while the root is hidden: it asks for the token at first run and after
-//! Todoist refuses the stored one, and shows a keyring error.
+//! The windows of a normal launch. The root viewport is the bubble, with its panel, hotkey overlay
+//! and menu (docs/plan.md, lots 5 and 8), hidden until a token is accepted, and while Show bubble is
+//! off. The tray icon and the global hotkey start once a token is accepted. The dialog window is a
+//! deferred viewport, so it keeps its own frame rate while the root is hidden: it asks for the token
+//! at first run and after Todoist refuses the stored one, and shows a keyring error.
 
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -12,9 +14,11 @@ use tracing::{debug, error, info, warn};
 
 use crate::dialog::{Action, Content, Dialog, ErrorText, SignInForm};
 use crate::fonts;
+use crate::hotkey::Hotkey;
 use crate::i18n::{self, I18n, Locale};
-use crate::overlay::{self, Overlay};
+use crate::overlay::{self, Overlay, Request};
 use crate::platform::{self, Platform};
+use crate::shell::Shell;
 use crate::theme::{self, Mode};
 use crate::ui_state::UiState;
 
@@ -62,6 +66,15 @@ pub struct BubbleStart {
     pub state: UiState,
 }
 
+/// What the tray, the hotkey and the menus start with: the settings, kept to save Show bubble, and
+/// the logs folder.
+pub struct ShellStart {
+    pub hotkey: Hotkey,
+    pub settings: Settings,
+    pub settings_file: PathBuf,
+    pub logs_dir: PathBuf,
+}
+
 /// Runs the windows until the app quits.
 pub fn run(
     engine: EngineHandle,
@@ -69,6 +82,7 @@ pub fn run(
     repaint: Repaint,
     look: Look,
     bubble: BubbleStart,
+    shell: ShellStart,
 ) -> eframe::Result {
     let system_fonts = fonts::load();
     for line in &system_fonts.report {
@@ -93,12 +107,14 @@ pub fn run(
                 bubble.size,
                 animations,
                 bubble.state,
+                shell.settings.show_bubble,
             );
             Ok(Box::new(RuntimeApp::new(
                 engine,
                 show_requests,
                 overlay,
-                I18n::new(look.locale),
+                look,
+                shell,
             )))
         }),
     )
@@ -150,11 +166,19 @@ struct RuntimeApp {
     dialog: Arc<Mutex<DialogState>>,
     /// Kept while the dialog is open: a builder that changes would reconfigure the window.
     dialog_builder: Option<ViewportBuilder>,
-    /// A token was accepted during this run: the bubble shows.
+    /// A token was accepted during this run: the bubble, the tray icon and the hotkey work.
     signed_in: bool,
     root_visible: Option<bool>,
     root_frames: u32,
     engine_stopped: bool,
+    look: Look,
+    /// Moves to the shell when it starts.
+    hotkey: Option<Hotkey>,
+    shell: Option<Shell>,
+    /// The settings as read at startup, with Show bubble as the menus left it.
+    settings: Settings,
+    settings_file: PathBuf,
+    logs_dir: PathBuf,
 }
 
 impl RuntimeApp {
@@ -162,7 +186,8 @@ impl RuntimeApp {
         engine: EngineHandle,
         show_requests: Receiver<()>,
         overlay: Overlay,
-        i18n: I18n,
+        look: Look,
+        start: ShellStart,
     ) -> Self {
         let auth = engine.snapshots.borrow().auth;
         let platform = Platform::new();
@@ -179,13 +204,80 @@ impl RuntimeApp {
                 dialog,
                 actions: Vec::new(),
                 platform,
-                i18n: Arc::new(i18n),
+                i18n: Arc::new(I18n::new(look.locale)),
             })),
             dialog_builder: None,
             signed_in: auth == Auth::SignedIn,
             root_visible: None,
             root_frames: 0,
             engine_stopped: false,
+            look,
+            hotkey: Some(start.hotkey),
+            shell: None,
+            settings: start.settings,
+            settings_file: start.settings_file,
+            logs_dir: start.logs_dir,
+        }
+    }
+
+    /// The tray icon and the hotkey, once a token is accepted (lot 8 decision).
+    fn start_shell(&mut self, ctx: &egui::Context) {
+        if !self.signed_in {
+            return;
+        }
+        let Some(hotkey) = self.hotkey.take() else {
+            return;
+        };
+        let snapshot = self.engine.snapshots.borrow().clone();
+        let shell = Shell::start(
+            ctx,
+            hotkey,
+            (self.look.mode, self.look.locale),
+            &snapshot,
+            self.overlay.show_bubble(),
+            true,
+        );
+        self.overlay.set_menu_info(shell.hotkey_shown(), true);
+        self.shell = Some(shell);
+    }
+
+    /// The tray's clicks and menu choices and the hotkey's presses go to the overlay; the tray
+    /// shows the engine's state.
+    fn handle_shell(&mut self, ctx: &egui::Context) {
+        let Some(shell) = &mut self.shell else {
+            return;
+        };
+        if shell.dispatch(&mut self.overlay) {
+            wake_root(ctx);
+        }
+        shell.update(&self.engine.snapshots.borrow());
+    }
+
+    /// Carries out what the overlay asked: Show bubble saved to the settings, the logs folder
+    /// opened, the app quit.
+    fn handle_overlay_requests(&mut self, ctx: &egui::Context) {
+        for request in self.overlay.take_requests() {
+            match request {
+                Request::ShowBubble(on) => {
+                    if let Some(shell) = &self.shell {
+                        shell.set_show_bubble(on);
+                    }
+                    self.settings.show_bubble = on;
+                    match self.settings.save(&self.settings_file) {
+                        Ok(()) => info!("show_bubble = {on} saved to the settings"),
+                        Err(err) => error!("show_bubble = {on} kept for this run only: {err}"),
+                    }
+                    wake_root(ctx);
+                }
+                Request::OpenLogs => match platform::open_folder(&self.logs_dir) {
+                    Ok(()) => info!("logs folder opened"),
+                    Err(err) => warn!("cannot open the logs folder: {err}"),
+                },
+                Request::Quit => {
+                    info!("quit chosen in a menu");
+                    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+                }
+            }
         }
     }
 
@@ -357,8 +449,11 @@ impl eframe::App for RuntimeApp {
     /// Runs before each `ui`, and alone while the root is hidden with no window shown.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_engine_events(ctx);
+        self.start_shell(ctx);
+        self.handle_shell(ctx);
         self.handle_dialog_actions(ctx);
         self.handle_show_requests(ctx);
+        self.handle_overlay_requests(ctx);
         self.send_overlay_commands();
     }
 
@@ -374,14 +469,16 @@ impl eframe::App for RuntimeApp {
                 }
             }
         }
-        if self.root_visible != Some(self.signed_in) {
-            ctx.send_viewport_cmd(ViewportCommand::Visible(self.signed_in));
-            self.root_visible = Some(self.signed_in);
-        }
         if self.signed_in {
             let snapshot = self.engine.snapshots.borrow().clone();
             self.overlay.ui(ui, &snapshot);
             self.send_overlay_commands();
+            self.handle_overlay_requests(&ctx);
+        }
+        let visible = self.signed_in && self.overlay.show_bubble();
+        if self.root_visible != Some(visible) {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(visible));
+            self.root_visible = Some(visible);
         }
         self.show_dialog(&ctx);
     }
@@ -410,9 +507,9 @@ impl eframe::App for ErrorApp {
     }
 }
 
-/// The root's next pass runs `ui` even while its window is minimized or occluded: the dialog and
-/// the panel only open from there.
-fn wake_root(ctx: &egui::Context) {
+/// The root's next pass runs `ui` even while its window is hidden, minimized or occluded: the
+/// dialog and the bubble's windows only open from there.
+pub fn wake_root(ctx: &egui::Context) {
     ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
     ctx.request_repaint_of(ViewportId::ROOT);
 }

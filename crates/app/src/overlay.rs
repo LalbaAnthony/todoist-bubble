@@ -1,7 +1,7 @@
-//! The bubble and its panel (docs/specs.md, sections 4.2 and 4.3). The bubble is the root
-//! viewport; the panel is an immediate viewport opened next to it. The overlay asks for what it
-//! needs through engine commands that its owner sends: the app runtime to the engine, `--demo` to
-//! its samples.
+//! The bubble and the windows it opens (docs/specs.md, sections 4.2 to 4.4 and 4.10). The bubble
+//! is the root viewport; the panel or the hotkey overlay, which show the same content, and the
+//! bubble menu are immediate viewports. The overlay asks for what it needs through engine commands
+//! and requests that its owner carries out: the app runtime, or `--demo`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,13 +18,16 @@ use crate::bubble::{self, BubbleLook, StatusMark};
 use crate::completion::Completions;
 use crate::dialog;
 use crate::editor::Edit;
-use crate::geometry::{self, PhysRect};
+use crate::geometry::{self, Monitor, PhysRect};
 use crate::i18n::I18n;
-use crate::panel_view::{self, PanelData, PanelInput, PanelState};
+use crate::keyboard::Nav;
+use crate::menu::{self, MenuAction, MenuEntry, MenuState};
+use crate::panel_view::{self, PanelData, PanelInput, PanelState, Surface};
 use crate::platform::{GlobalPointer, Platform};
 use crate::theme::{
-    BUBBLE_MARGIN, MOTION_CLOSE, MOTION_OPEN, MOTION_OPEN_SCALE, PANEL_GAP, PANEL_MIN_SIZE,
-    PANEL_SIZE, RESIZE_BAND, Tokens, WINDOW_MARGIN,
+    BUBBLE_MARGIN, MENU_MARGIN, MOTION_CLOSE, MOTION_OPEN, MOTION_OPEN_SCALE, OVERLAY_MARGIN,
+    OVERLAY_MIN_SIZE, OVERLAY_SIZE, PANEL_GAP, PANEL_MIN_SIZE, PANEL_SIZE, RESIZE_BAND, Tokens,
+    WINDOW_MARGIN,
 };
 use crate::ui_state::{self, BubblePosition, PanelSize, UiState};
 
@@ -32,7 +35,8 @@ use crate::ui_state::{self, BubblePosition, PanelSize, UiState};
 const DRAG_THRESHOLD_POINTS: f32 = 4.0;
 /// Global pointer polling period, which bounds the click-through toggle latency.
 const POLL_INTERVAL: Duration = Duration::from_millis(16);
-/// A bubble click this soon after the panel closed on focus loss is the click that caused the loss.
+/// A click this soon after a window closed on focus loss is the click that caused the loss: it
+/// opens nothing.
 const REOPEN_GUARD: Duration = Duration::from_millis(400);
 /// winit sets window styles again on some changes: the platform fix-up runs this often.
 const FIX_UP_INTERVAL: Duration = Duration::from_secs(1);
@@ -41,6 +45,8 @@ const RESIZE_CORNER: f32 = 3.0 * RESIZE_BAND;
 
 const BUBBLE_TITLE: &str = "Bubble for Todoist bubble";
 const PANEL_TITLE: &str = "Bubble for Todoist panel";
+const HOTKEY_OVERLAY_TITLE: &str = "Bubble for Todoist hotkey overlay";
+const MENU_TITLE: &str = "Bubble for Todoist menu";
 
 /// The root viewport of the bubble, hidden or shown by its owner.
 pub fn root_builder(size: BubbleSize) -> ViewportBuilder {
@@ -54,6 +60,24 @@ pub fn root_builder(size: BubbleSize) -> ViewportBuilder {
         .with_always_on_top()
         .with_taskbar(false)
         .with_resizable(false)
+}
+
+/// What the overlay asks of its owner, besides the engine commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// Show bubble was ticked or unticked: the owner shows or hides the root window, ticks the
+    /// tray menu's item and keeps the choice.
+    ShowBubble(bool),
+    OpenLogs,
+    Quit,
+}
+
+/// The menu a choice comes from: Open panel opens next to the bubble from the bubble menu, in the
+/// tray's corner from the tray menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuSource {
+    Bubble,
+    Tray,
 }
 
 struct Press {
@@ -71,12 +95,53 @@ enum Placement {
     Settled,
 }
 
-struct PanelWindow {
+/// A window to open at the next bubble frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opening {
+    /// A second launch: the panel next to the bubble, or, while the bubble is hidden, in the
+    /// primary monitor's corner nearest the pointer.
+    SecondLaunch,
+    PanelAtBubble,
+    /// The panel in the work area's corner nearest the pointer, on the monitor under it: the
+    /// tray's corner after a click on its icon.
+    PanelAtTray,
+    HotkeyOverlay,
+}
+
+impl Opening {
+    fn surface(self) -> Surface {
+        match self {
+            Self::HotkeyOverlay => Surface::HotkeyOverlay,
+            Self::SecondLaunch | Self::PanelAtBubble | Self::PanelAtTray => Surface::Panel,
+        }
+    }
+}
+
+/// Where a window opens, and the point it grows from.
+#[derive(Clone, Copy, Debug)]
+enum Anchor {
+    /// Next to the disc, on the side facing the work area's center.
+    Disc(PhysRect),
+    /// In the work area's corner nearest this point.
+    Corner(i32, i32),
+    Center,
+}
+
+/// A window that closes when it loses the focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Closing {
+    Surface(Surface),
+    Menu,
+}
+
+/// The panel or the hotkey overlay.
+struct SurfaceWindow {
+    kind: Surface,
     opened_at: Instant,
     builder: ViewportBuilder,
-    /// Where the window should be, in physical pixels, computed from the bubble when opened.
+    /// Where the window should be, in physical pixels, computed when opened.
     target_origin: (i32, i32),
-    /// The point the opening scales from, relative to the visible panel's top-left corner.
+    /// The point the opening scales from, relative to the visible window's top-left corner.
     anchor: Vec2,
     frames: u32,
     /// The first frame, when the opening motion starts.
@@ -89,25 +154,53 @@ struct PanelWindow {
     size: Vec2,
 }
 
+/// The bubble menu, drawn by the app at the pointer (lot 8 decision).
+struct MenuWindow {
+    builder: ViewportBuilder,
+    target_origin: (i32, i32),
+    entries: Vec<MenuEntry>,
+    /// The frame's size, in points.
+    size: Vec2,
+    /// The item under the pointer or picked with the arrows.
+    highlight: Option<usize>,
+    frames: u32,
+    was_focused: bool,
+    position_checked: bool,
+    passthrough: Option<bool>,
+}
+
 pub struct Overlay {
     platform: Result<Platform, String>,
     i18n: I18n,
     size: BubbleSize,
     animations: bool,
     commands: Vec<Command>,
+    requests: Vec<Request>,
     saved_position: Option<BubblePosition>,
     placement: Placement,
     press: Option<Press>,
     /// The primary button as the last frame saw it, to catch a press egui missed.
     primary_was_down: bool,
+    /// A secondary press on the disc opened or closed the menu: the next one waits for its release.
+    secondary_held: bool,
     passthrough: Option<bool>,
     last_fix_up: Option<Instant>,
-    panel: Option<PanelWindow>,
+    show_bubble: bool,
+    /// The disc as the last bubble frame saw it, with the scale: Open panel opens next to it.
+    last_disc: Option<(PhysRect, f32)>,
+    surface: Option<SurfaceWindow>,
     panel_size: PanelSize,
-    /// The tab, the quick-add draft, the editor and the failed changes list.
+    overlay_size: PanelSize,
+    /// The tab, the quick-add draft, the editor and the failed changes list, shared by the panel
+    /// and the hotkey overlay (lot 8 decision).
     panel_state: PanelState,
-    closed_by_focus_at: Option<Instant>,
-    panel_requested: bool,
+    closed_by_focus: Option<(Instant, Closing)>,
+    opening: Option<Opening>,
+    menu: Option<MenuWindow>,
+    /// The hotkey, when it works: the menu's Quick add shows it.
+    hotkey: Option<String>,
+    /// The menu offers Open logs folder: not in `--demo`, which writes no logs.
+    logs: bool,
     data: Option<PanelData>,
     syncing_since: Option<Instant>,
     completions: Completions,
@@ -121,6 +214,7 @@ impl Overlay {
         size: BubbleSize,
         animations: bool,
         state: UiState,
+        show_bubble: bool,
     ) -> Self {
         if let Err(err) = &platform {
             warn!("platform layer unavailable: {err}");
@@ -131,29 +225,109 @@ impl Overlay {
             size,
             animations,
             commands: vec![Command::SendLists],
+            requests: Vec::new(),
             saved_position: state.bubble,
             placement: Placement::Pending,
             press: None,
             primary_was_down: false,
+            secondary_held: false,
             passthrough: None,
             last_fix_up: None,
-            panel: None,
+            show_bubble,
+            last_disc: None,
+            surface: None,
             panel_size: state.panel_size.unwrap_or(PanelSize {
                 width: PANEL_SIZE[0],
                 height: PANEL_SIZE[1],
             }),
+            overlay_size: state.overlay_size.unwrap_or(PanelSize {
+                width: OVERLAY_SIZE[0],
+                height: OVERLAY_SIZE[1],
+            }),
             panel_state: PanelState::new(state.tab),
-            closed_by_focus_at: None,
-            panel_requested: false,
+            closed_by_focus: None,
+            opening: None,
+            menu: None,
+            hotkey: None,
+            logs: false,
             data: None,
             syncing_since: None,
             completions: Completions::new(animations),
         }
     }
 
-    /// Opens the panel at the next bubble frame, as a bubble click would.
+    /// Whether the bubble shows: the owner shows or hides the root window to match.
+    pub fn show_bubble(&self) -> bool {
+        self.show_bubble
+    }
+
+    /// What the bubble menu offers besides its fixed items.
+    pub fn set_menu_info(&mut self, hotkey: Option<&str>, logs: bool) {
+        self.hotkey = hotkey.map(str::to_owned);
+        self.logs = logs;
+    }
+
+    /// Whether a window is open: while the bubble is hidden, the root's frames draw it.
+    pub fn has_windows(&self) -> bool {
+        self.surface.is_some() || self.menu.is_some() || self.opening.is_some()
+    }
+
+    /// A second launch: opens the panel at the next frame.
     pub fn request_panel(&mut self) {
-        self.panel_requested = true;
+        info!("panel requested by a second launch");
+        self.opening = Some(Opening::SecondLaunch);
+    }
+
+    /// A left click on the tray icon: opens the panel in the tray's corner, or closes it.
+    pub fn tray_clicked(&mut self) {
+        if self.surface.as_ref().is_some_and(|surface| {
+            surface.kind == Surface::Panel && surface.closing_since.is_none()
+        }) {
+            self.close_surface("tray click");
+            return;
+        }
+        if self.closed_by_focus_recently(Some(Closing::Surface(Surface::Panel))) {
+            debug!("tray click right after the panel closed on focus loss: not reopened");
+            return;
+        }
+        self.opening = Some(Opening::PanelAtTray);
+    }
+
+    /// The global hotkey: opens the hotkey overlay, or closes it (lot 8 decision).
+    pub fn hotkey_pressed(&mut self) {
+        if self.surface.as_ref().is_some_and(|surface| {
+            surface.kind == Surface::HotkeyOverlay && surface.closing_since.is_none()
+        }) {
+            self.close_surface("hotkey");
+            return;
+        }
+        self.opening = Some(Opening::HotkeyOverlay);
+    }
+
+    /// A choice in the tray menu or in the bubble menu.
+    pub fn menu_action(&mut self, action: MenuAction, source: MenuSource) {
+        info!("{action:?} chosen in the {source:?} menu");
+        match action {
+            MenuAction::OpenPanel => {
+                self.opening = Some(match source {
+                    MenuSource::Bubble => Opening::PanelAtBubble,
+                    MenuSource::Tray => Opening::PanelAtTray,
+                });
+            }
+            MenuAction::QuickAdd => self.opening = Some(Opening::HotkeyOverlay),
+            MenuAction::ShowBubble => self.set_show_bubble(!self.show_bubble),
+            MenuAction::OpenLogs => self.requests.push(Request::OpenLogs),
+            MenuAction::Quit => self.requests.push(Request::Quit),
+        }
+    }
+
+    fn set_show_bubble(&mut self, on: bool) {
+        info!("bubble {}", if on { "shown" } else { "hidden" });
+        self.show_bubble = on;
+        self.press = None;
+        // Sent again once the window shows.
+        self.passthrough = None;
+        self.requests.push(Request::ShowBubble(on));
     }
 
     /// Shows the engine's lists, once the rows being completed are gone.
@@ -168,7 +342,13 @@ impl Overlay {
         std::mem::take(&mut self.commands)
     }
 
-    /// One frame of the bubble, and of the panel while it is open.
+    /// The requests for the owner since the last call.
+    pub fn take_requests(&mut self) -> Vec<Request> {
+        std::mem::take(&mut self.requests)
+    }
+
+    /// One frame of the bubble, and of the windows it opened. While the bubble is hidden, the
+    /// frame draws the windows only.
     pub fn ui(&mut self, ui: &mut Ui, snapshot: &Snapshot) {
         let ctx = ui.ctx().clone();
         if let Some(lists) = self.completions.release(Instant::now()) {
@@ -179,7 +359,40 @@ impl Overlay {
         } else {
             None
         };
+        let ppp = ctx.input(|input| input.viewport().native_pixels_per_point.unwrap_or(1.0));
+        let pointer = self.pointer();
+        if self.show_bubble {
+            self.bubble_ui(ui, snapshot, pointer);
+        } else {
+            self.last_disc = None;
+        }
 
+        if let Some(opening) = self.opening.take() {
+            self.open(opening, ppp, pointer);
+        }
+        if self.surface.is_some() {
+            self.show_surface(&ctx, pointer, snapshot);
+        }
+        if self.menu.is_some() {
+            self.show_menu(&ctx, pointer);
+        }
+        if !self.show_bubble && self.has_windows() {
+            // The root is hidden: its next frame runs only when asked to, and draws the windows.
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
+        }
+
+        if self
+            .last_fix_up
+            .is_none_or(|last| last.elapsed() >= FIX_UP_INTERVAL)
+        {
+            self.last_fix_up = Some(Instant::now());
+            self.fix_up_windows("windows");
+        }
+        ctx.request_repaint_after(POLL_INTERVAL);
+    }
+
+    fn bubble_ui(&mut self, ui: &mut Ui, snapshot: &Snapshot, pointer: Option<GlobalPointer>) {
+        let ctx = ui.ctx().clone();
         let (ppp, outer_rect) = ctx.input(|input| {
             let viewport = input.viewport();
             (
@@ -199,8 +412,8 @@ impl Overlay {
         if let Some(disc) = disc_phys {
             self.place(&ctx, disc, ppp);
         }
+        self.last_disc = disc_phys.map(|disc| (disc, ppp));
 
-        let pointer = self.pointer();
         let over_disc = matches!(
             (disc_phys, pointer),
             (Some(disc), Some(pointer)) if geometry::inside_disc(disc, pointer.x, pointer.y)
@@ -218,24 +431,18 @@ impl Overlay {
         };
         bubble::paint(ui.painter(), center, &look, Tokens::of(ui));
 
+        if self.secondary_press(&ctx, disc_local, disc_phys, pointer) {
+            match (self.menu.is_some(), pointer) {
+                (true, _) => {
+                    debug!("bubble menu closed by a right click on the bubble");
+                    self.menu = None;
+                }
+                (false, Some(pointer)) => self.open_menu(ui, pointer, ppp),
+                (false, None) => warn!("bubble menu not opened: pointer position unknown"),
+            }
+        }
         self.handle_pointer(&ctx, disc_local, disc_phys, window_origin, ppp, pointer);
         self.update_passthrough(&ctx, disc_phys, pointer);
-        if std::mem::take(&mut self.panel_requested) && self.panel.is_none() {
-            info!("panel requested by a second launch");
-            self.open_panel(disc_phys, ppp);
-        }
-        if self.panel.is_some() {
-            self.show_panel(&ctx, pointer, snapshot);
-        }
-
-        if self
-            .last_fix_up
-            .is_none_or(|last| last.elapsed() >= FIX_UP_INTERVAL)
-        {
-            self.last_fix_up = Some(Instant::now());
-            self.fix_up_windows("windows");
-        }
-        ctx.request_repaint_after(POLL_INTERVAL);
     }
 
     fn fix_up_windows(&self, what: &str) {
@@ -257,7 +464,7 @@ impl Overlay {
         }
     }
 
-    fn monitors(&self) -> Vec<geometry::Monitor> {
+    fn monitors(&self) -> Vec<Monitor> {
         let Ok(platform) = &self.platform else {
             return Vec::new();
         };
@@ -297,11 +504,7 @@ impl Overlay {
                 (left, top, monitor)
             }
             None => {
-                let Some(primary) = monitors
-                    .iter()
-                    .find(|monitor| monitor.primary)
-                    .or(monitors.first())
-                else {
+                let Some(primary) = primary_monitor(&monitors) else {
                     warn!("bubble not placed: no monitor information");
                     return;
                 };
@@ -318,6 +521,46 @@ impl Overlay {
             "bubble placed on monitor {} at ({left}, {top}) px, scale {ppp}",
             monitor.name
         );
+    }
+
+    /// Whether the secondary button went down on the disc this frame, seen by egui or through the
+    /// global pointer.
+    fn secondary_press(
+        &mut self,
+        ctx: &egui::Context,
+        disc_local: Rect,
+        disc_phys: Option<PhysRect>,
+        pointer: Option<GlobalPointer>,
+    ) -> bool {
+        let (egui_press, egui_released) = ctx.input(|input| {
+            (
+                input.pointer.secondary_pressed()
+                    && input.pointer.interact_pos().is_some_and(|pos| {
+                        pos.distance(disc_local.center()) <= disc_local.width() / 2.0
+                    }),
+                input.pointer.secondary_released(),
+            )
+        });
+        let down = pointer.map(|pointer| pointer.secondary_down);
+        if self.secondary_held {
+            if down == Some(false) || (down.is_none() && egui_released) {
+                self.secondary_held = false;
+            }
+            return false;
+        }
+        let global_press = match (pointer, disc_phys) {
+            (Some(pointer), Some(disc)) => {
+                pointer.secondary_down
+                    && self.passthrough == Some(false)
+                    && geometry::inside_disc(disc, pointer.x, pointer.y)
+            }
+            _ => false,
+        };
+        let pressed = (egui_press || global_press) && self.press.is_none();
+        if pressed {
+            self.secondary_held = true;
+        }
+        pressed
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -393,7 +636,7 @@ impl Overlay {
         if was_dragging {
             self.snap(ctx, disc_phys, ppp);
         } else {
-            self.toggle_panel(disc_phys, ppp);
+            self.bubble_clicked();
         }
     }
 
@@ -423,20 +666,26 @@ impl Overlay {
         self.saved_position = Some(position);
     }
 
-    fn toggle_panel(&mut self, disc_phys: Option<PhysRect>, ppp: f32) {
-        if let Some(panel) = &self.panel {
-            if panel.closing_since.is_none() {
-                self.close_panel("bubble click");
+    /// A click on the bubble opens the panel next to it, or closes the window it opened.
+    fn bubble_clicked(&mut self) {
+        if let Some(surface) = &self.surface {
+            if surface.closing_since.is_none() {
+                self.close_surface("bubble click");
             }
             return;
         }
-        if let Some(closed_at) = self.closed_by_focus_at
-            && closed_at.elapsed() < REOPEN_GUARD
-        {
+        if self.closed_by_focus_recently(None) {
             debug!("bubble click right after a focus-loss close: the closing click, not reopened");
             return;
         }
-        self.open_panel(disc_phys, ppp);
+        self.opening = Some(Opening::PanelAtBubble);
+    }
+
+    /// Whether `closed` closed on focus loss within the reopen guard; any window when `None`.
+    fn closed_by_focus_recently(&self, closed: Option<Closing>) -> bool {
+        self.closed_by_focus.is_some_and(|(at, which)| {
+            at.elapsed() < REOPEN_GUARD && closed.is_none_or(|closed| closed == which)
+        })
     }
 
     fn update_passthrough(
@@ -457,34 +706,112 @@ impl Overlay {
         }
     }
 
-    fn open_panel(&mut self, disc_phys: Option<PhysRect>, ppp: f32) {
-        let Some(disc) = disc_phys else {
-            warn!("panel not opened: bubble position unknown");
-            return;
-        };
-        let (center_x, center_y) = disc.center();
+    /// Opens the window `opening` asks for; the other content window closes at once.
+    fn open(&mut self, opening: Opening, root_ppp: f32, pointer: Option<GlobalPointer>) {
+        let kind = opening.surface();
+        if let Some(surface) = &self.surface {
+            if surface.kind == kind {
+                if surface.closing_since.is_some() {
+                    // The same window: it opens again once the closing one is gone.
+                    self.opening = Some(opening);
+                } else {
+                    debug!("{} already open", surface_name(kind));
+                }
+                return;
+            }
+            self.close_surface("replaced");
+            self.surface = None;
+        }
         let monitors = self.monitors();
-        let Some(monitor) = geometry::monitor_for_point(&monitors, center_x, center_y) else {
-            warn!("panel not opened: no monitor information");
+        let pointer_at = pointer.map(|pointer| (pointer.x, pointer.y));
+        let disc = self.last_disc.filter(|_| self.show_bubble);
+        let at_disc = matches!(opening, Opening::SecondLaunch | Opening::PanelAtBubble);
+        let (anchor, monitor, ppp) = match disc {
+            Some((disc, ppp)) if at_disc => {
+                let (x, y) = disc.center();
+                (
+                    Anchor::Disc(disc),
+                    geometry::monitor_for_point(&monitors, x, y),
+                    Some(ppp),
+                )
+            }
+            _ => {
+                let monitor = if opening == Opening::SecondLaunch {
+                    primary_monitor(&monitors)
+                } else {
+                    pointer_at
+                        .and_then(|(x, y)| geometry::monitor_for_point(&monitors, x, y))
+                        .or_else(|| primary_monitor(&monitors))
+                };
+                let anchor = if opening == Opening::HotkeyOverlay {
+                    Anchor::Center
+                } else {
+                    let (x, y) = pointer_at
+                        .or_else(|| {
+                            monitor
+                                .map(|monitor| (monitor.work_area.right, monitor.work_area.bottom))
+                        })
+                        .unwrap_or_default();
+                    Anchor::Corner(x, y)
+                };
+                (anchor, monitor, None)
+            }
+        };
+        let Some(monitor) = monitor.cloned() else {
+            warn!("{} not opened: no monitor information", surface_name(kind));
             return;
         };
+        let ppp = ppp.or(monitor.scale).unwrap_or(root_ppp);
+        self.open_surface(kind, anchor, &monitor, ppp);
+    }
+
+    fn open_surface(&mut self, kind: Surface, anchor: Anchor, monitor: &Monitor, ppp: f32) {
         let work_area = monitor.work_area;
-        let size = panel_size_within(self.panel_size, work_area, ppp);
+        let (saved, min, margin) = match kind {
+            Surface::Panel => (self.panel_size, Vec2::from(PANEL_MIN_SIZE), WINDOW_MARGIN),
+            Surface::HotkeyOverlay => (
+                self.overlay_size,
+                Vec2::from(OVERLAY_MIN_SIZE),
+                OVERLAY_MARGIN,
+            ),
+        };
+        let size = size_within(saved, min, work_area, ppp);
         let size_px = (
             geometry::length_to_phys(size.x, ppp),
             geometry::length_to_phys(size.y, ppp),
         );
         let gap = geometry::length_to_phys(PANEL_GAP, ppp);
-        let margin = geometry::length_to_phys(WINDOW_MARGIN, ppp);
-        let (left, top) = geometry::panel_origin(work_area, disc, size_px.0, size_px.1, gap);
-        let target_origin = (left - margin, top - margin);
-        let anchor_x = if center_x < left { 0.0 } else { size.x };
-        let anchor_y = ((center_y - top) as f32 / ppp).clamp(0.0, size.y);
+        let (origin, pivot) = match anchor {
+            Anchor::Disc(disc) => {
+                let origin = geometry::panel_origin(work_area, disc, size_px.0, size_px.1, gap);
+                let (center_x, center_y) = disc.center();
+                let pivot = Vec2::new(
+                    if center_x < origin.0 { 0.0 } else { size.x },
+                    ((center_y - origin.1) as f32 / ppp).clamp(0.0, size.y),
+                );
+                (origin, pivot)
+            }
+            Anchor::Corner(x, y) => {
+                let corner = geometry::nearest_corner(work_area, x, y);
+                let origin = geometry::corner_origin(work_area, corner, size_px, gap);
+                let pivot = Vec2::new(
+                    if corner.0 { size.x } else { 0.0 },
+                    if corner.1 { size.y } else { 0.0 },
+                );
+                (origin, pivot)
+            }
+            Anchor::Center => (geometry::centered_origin(work_area, size_px), size / 2.0),
+        };
+        let margin_px = geometry::length_to_phys(margin, ppp);
+        let target_origin = (origin.0 - margin_px, origin.1 - margin_px);
         let (x, y) = geometry::to_points(target_origin, ppp);
         let builder = ViewportBuilder::default()
-            .with_title(PANEL_TITLE)
-            .with_inner_size(size + Vec2::splat(2.0 * WINDOW_MARGIN))
-            .with_min_inner_size(Vec2::from(PANEL_MIN_SIZE) + Vec2::splat(2.0 * WINDOW_MARGIN))
+            .with_title(match kind {
+                Surface::Panel => PANEL_TITLE,
+                Surface::HotkeyOverlay => HOTKEY_OVERLAY_TITLE,
+            })
+            .with_inner_size(size + Vec2::splat(2.0 * margin))
+            .with_min_inner_size(min + Vec2::splat(2.0 * margin))
             .with_position(Pos2::new(x, y))
             .with_decorations(false)
             .with_transparent(true)
@@ -492,11 +819,12 @@ impl Overlay {
             .with_taskbar(false)
             .with_resizable(true)
             .with_active(true);
-        self.panel = Some(PanelWindow {
+        self.surface = Some(SurfaceWindow {
+            kind,
             opened_at: Instant::now(),
             builder,
             target_origin,
-            anchor: Vec2::new(anchor_x, anchor_y),
+            anchor: pivot,
             frames: 0,
             shown_at: None,
             was_focused: false,
@@ -505,67 +833,82 @@ impl Overlay {
             closing_since: None,
             size,
         });
+        self.panel_state.nav = (kind == Surface::HotkeyOverlay).then(Nav::default);
         self.commands.push(Command::WatchLists(true));
         self.commands.push(Command::SyncNow);
         info!(
-            "panel opened on monitor {}: {}x{} px at ({left}, {top})",
-            monitor.name, size_px.0, size_px.1
+            "{} opened on monitor {}: {}x{} px at {origin:?}, {anchor:?}",
+            surface_name(kind),
+            monitor.name,
+            size_px.0,
+            size_px.1
         );
     }
 
     /// Starts the closing motion, saving the editor as a click outside would; the window goes once
     /// the motion ends.
-    fn close_panel(&mut self, reason: &str) {
-        let Some(panel) = &mut self.panel else {
+    fn close_surface(&mut self, reason: &str) {
+        let Some(surface) = &mut self.surface else {
             return;
         };
-        if panel.closing_since.is_some() {
+        if surface.closing_since.is_some() {
             return;
         }
-        if let Some(edit) = self.panel_state.close_editor(true, "panel closed") {
+        let now = Instant::now();
+        surface.closing_since = Some(now);
+        let kind = surface.kind;
+        let open_for = surface.opened_at.elapsed().as_millis();
+        let size = PanelSize {
+            width: surface.size.x,
+            height: surface.size.y,
+        };
+        if let Some(edit) = self.panel_state.close_editor(true, "window closed") {
             self.commands.extend(edit_commands(edit));
         }
         self.panel_state.failed_open = false;
-        let now = Instant::now();
-        panel.closing_since = Some(now);
-        let open_for = panel.opened_at.elapsed().as_millis();
-        let size = PanelSize {
-            width: panel.size.x,
-            height: panel.size.y,
-        };
-        info!("panel closed: {reason}, after {open_for} ms");
+        self.panel_state.nav = None;
+        info!(
+            "{} closed: {reason}, after {open_for} ms",
+            surface_name(kind)
+        );
         if reason == "focus loss" {
-            self.closed_by_focus_at = Some(now);
+            self.closed_by_focus = Some((now, Closing::Surface(kind)));
         }
         self.commands.push(Command::WatchLists(false));
-        if (size.width - self.panel_size.width).abs() >= 0.5
-            || (size.height - self.panel_size.height).abs() >= 0.5
-        {
-            debug!("panel resized to {size:?}");
-            self.commands.extend(ui_state::save_panel_size(size));
-            self.panel_size = size;
+        let saved = match kind {
+            Surface::Panel => &mut self.panel_size,
+            Surface::HotkeyOverlay => &mut self.overlay_size,
+        };
+        if (size.width - saved.width).abs() >= 0.5 || (size.height - saved.height).abs() >= 0.5 {
+            debug!("{} resized to {size:?}", surface_name(kind));
+            *saved = size;
+            self.commands.extend(match kind {
+                Surface::Panel => ui_state::save_panel_size(size),
+                Surface::HotkeyOverlay => ui_state::save_overlay_size(size),
+            });
         }
     }
 
-    fn show_panel(
+    fn show_surface(
         &mut self,
         ctx: &egui::Context,
         pointer: Option<GlobalPointer>,
         snapshot: &Snapshot,
     ) {
-        let Some(panel) = &self.panel else {
+        let Some(surface) = &self.surface else {
             return;
         };
-        let builder = panel.builder.clone();
-        ctx.show_viewport_immediate(panel_id(), builder, |ui, _class| {
-            self.panel_ui(ui, pointer, snapshot);
+        let kind = surface.kind;
+        let builder = surface.builder.clone();
+        ctx.show_viewport_immediate(surface_id(kind), builder, |ui, _class| {
+            self.surface_ui(ui, pointer, snapshot);
         });
-        if self.panel.is_none() {
-            ctx.set_transform_layer(panel_layer(), TSTransform::IDENTITY);
+        if self.surface.is_none() {
+            ctx.set_transform_layer(surface_layer(kind), TSTransform::IDENTITY);
         }
     }
 
-    fn panel_ui(&mut self, ui: &mut Ui, pointer: Option<GlobalPointer>, snapshot: &Snapshot) {
+    fn surface_ui(&mut self, ui: &mut Ui, pointer: Option<GlobalPointer>, snapshot: &Snapshot) {
         let ctx = ui.ctx().clone();
         let (ppp, outer_rect, focused, escape, close_requested) = ctx.input(|input| {
             let viewport = input.viewport();
@@ -578,40 +921,46 @@ impl Overlay {
             )
         });
         let now = Instant::now();
-        let visible = ui.max_rect().shrink(WINDOW_MARGIN);
         let animations = self.animations;
 
-        let Some(panel) = &mut self.panel else {
+        let Some(surface) = &mut self.surface else {
             return;
         };
-        panel.frames += 1;
-        let first_frame = panel.frames == 1;
+        let kind = surface.kind;
+        let margin = match kind {
+            Surface::Panel => WINDOW_MARGIN,
+            Surface::HotkeyOverlay => OVERLAY_MARGIN,
+        };
+        let visible = ui.max_rect().shrink(margin);
+        surface.frames += 1;
+        let first_frame = surface.frames == 1;
         if first_frame {
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
-        let shown_at = *panel.shown_at.get_or_insert(now);
-        if !panel.position_checked
+        let shown_at = *surface.shown_at.get_or_insert(now);
+        if !surface.position_checked
             && let Some(rect) = outer_rect
         {
-            panel.position_checked = true;
+            surface.position_checked = true;
             let actual = geometry::to_phys(rect.min.x, rect.min.y, ppp);
-            if (actual.0 - panel.target_origin.0).abs() > 1
-                || (actual.1 - panel.target_origin.1).abs() > 1
+            if (actual.0 - surface.target_origin.0).abs() > 1
+                || (actual.1 - surface.target_origin.1).abs() > 1
             {
                 debug!(
-                    "panel at {actual:?} px instead of {:?}: moved with its own scale {ppp}",
-                    panel.target_origin
+                    "{} at {actual:?} px instead of {:?}: moved with its own scale {ppp}",
+                    surface_name(kind),
+                    surface.target_origin
                 );
-                move_window(&ctx, panel.target_origin, ppp);
+                move_window(&ctx, surface.target_origin, ppp);
             }
         }
-        panel.size = visible.size();
+        surface.size = visible.size();
 
         let mut close_reason = None;
-        if panel.closing_since.is_none() {
+        if surface.closing_since.is_none() {
             match focused {
-                Some(true) => panel.was_focused = true,
-                Some(false) if panel.was_focused => close_reason = Some("focus loss"),
+                Some(true) => surface.was_focused = true,
+                Some(false) if surface.was_focused => close_reason = Some("focus loss"),
                 _ => {}
             }
             if close_requested {
@@ -619,46 +968,40 @@ impl Overlay {
             }
         }
         let primary_down = pointer.is_some_and(|pointer| pointer.primary_down);
-        let wanted_passthrough = panel.closing_since.is_some()
+        let wanted_passthrough = surface.closing_since.is_some()
             || match (outer_rect, pointer) {
                 (Some(rect), Some(pointer)) => {
-                    let (x, y) = geometry::to_phys(rect.min.x, rect.min.y, ppp);
-                    let margin = geometry::length_to_phys(WINDOW_MARGIN, ppp);
-                    let shown = PhysRect::from_origin_size(
-                        x + margin,
-                        y + margin,
-                        geometry::length_to_phys(visible.width(), ppp),
-                        geometry::length_to_phys(visible.height(), ppp),
-                    );
-                    !shown.contains(pointer.x, pointer.y)
+                    !shown_rect(rect, visible, margin, ppp).contains(pointer.x, pointer.y)
                 }
                 _ => false,
             };
         // A press may be a resize the OS is running: the window keeps the mouse until it ends.
-        if panel.passthrough != Some(wanted_passthrough) && !primary_down {
+        if surface.passthrough != Some(wanted_passthrough) && !primary_down {
             ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(wanted_passthrough));
-            panel.passthrough = Some(wanted_passthrough);
+            surface.passthrough = Some(wanted_passthrough);
         }
-        let closing_since = panel.closing_since;
-        let anchor = panel.anchor;
+        let closing_since = surface.closing_since;
+        let anchor = surface.anchor;
 
         if first_frame {
             // The window exists but its first frame is not presented yet: fixing it up now keeps
             // its default look from showing.
-            self.fix_up_windows("panel");
+            self.fix_up_windows(surface_name(kind));
         }
         if let Some(reason) = close_reason {
-            self.close_panel(reason);
+            self.close_surface(reason);
         }
-        let closing_since =
-            closing_since.or(self.panel.as_ref().and_then(|panel| panel.closing_since));
+        let closing_since = closing_since.or(self
+            .surface
+            .as_ref()
+            .and_then(|surface| surface.closing_since));
         let motion = Motion::at(animations, shown_at, closing_since, now);
         if motion.done {
-            self.panel = None;
+            self.surface = None;
             return;
         }
 
-        let layer = panel_layer();
+        let layer = surface_layer(kind);
         let pivot = visible.min + anchor;
         let transform = if motion.scale == 1.0 {
             TSTransform::IDENTITY
@@ -693,7 +1036,12 @@ impl Overlay {
                 ui.set_min_size(visible.size());
                 ui.multiply_opacity(motion.opacity);
                 let tokens = Tokens::of(ui);
-                dialog::paint_window_frame(ui.painter(), visible, tokens);
+                match kind {
+                    Surface::Panel => dialog::paint_window_frame(ui.painter(), visible, tokens),
+                    Surface::HotkeyOverlay => {
+                        dialog::paint_overlay_frame(ui.painter(), visible, tokens);
+                    }
+                }
                 let input = PanelInput {
                     data: self.data.as_ref(),
                     footer: &footer,
@@ -704,6 +1052,8 @@ impl Overlay {
                     offline: snapshot.offline,
                     completing: &completing,
                     now: Utc::now(),
+                    surface: kind,
+                    keys: closing_since.is_none(),
                 };
                 output = panel_view::show(ui, visible, &input, &mut self.panel_state);
                 if closing_since.is_none() {
@@ -725,27 +1075,202 @@ impl Overlay {
             self.commands.push(Command::Discard(id));
         }
         for id in output.completed {
-            debug!("task {id} completed in the panel");
+            debug!("task {id} completed in the {}", surface_name(kind));
             self.completions.start(id.clone(), now);
             self.commands.push(Command::Close(id));
         }
         if let Some(text) = output.added
             && closing_since.is_none()
         {
-            info!("task added by quick-add");
+            info!("task added by quick-add in the {}", surface_name(kind));
             self.commands.push(Command::QuickAdd(text));
             self.panel_state.draft.clear();
-            self.close_panel("quick-add");
+            self.close_surface("quick-add");
         }
         if escape && !output.escape_handled && closing_since.is_none() {
-            self.close_panel("Esc");
+            self.close_surface("Esc");
         }
         if motion.moving {
             ctx.request_repaint();
         }
     }
+
+    /// Opens the bubble menu at the pointer, flipped toward the screen's center where it would
+    /// leave the work area. The panel or the hotkey overlay closes.
+    fn open_menu(&mut self, ui: &Ui, pointer: GlobalPointer, root_ppp: f32) {
+        if self
+            .surface
+            .as_ref()
+            .is_some_and(|surface| surface.closing_since.is_none())
+        {
+            self.close_surface("bubble menu");
+        }
+        let entries = menu::entries(
+            &self.i18n,
+            MenuState {
+                hotkey: self.hotkey.as_deref(),
+                show_bubble: self.show_bubble,
+                logs: self.logs,
+            },
+        );
+        let size = menu::size(ui, &entries);
+        let monitors = self.monitors();
+        let Some(monitor) = geometry::monitor_for_point(&monitors, pointer.x, pointer.y) else {
+            warn!("bubble menu not opened: no monitor information");
+            return;
+        };
+        let ppp = monitor.scale.unwrap_or(root_ppp);
+        let size_px = (
+            geometry::length_to_phys(size.x, ppp),
+            geometry::length_to_phys(size.y, ppp),
+        );
+        let (left, top) = geometry::menu_origin(monitor.work_area, pointer.x, pointer.y, size_px);
+        let margin = geometry::length_to_phys(MENU_MARGIN, ppp);
+        let target_origin = (left - margin, top - margin);
+        let (x, y) = geometry::to_points(target_origin, ppp);
+        let builder = ViewportBuilder::default()
+            .with_title(MENU_TITLE)
+            .with_inner_size(size + Vec2::splat(2.0 * MENU_MARGIN))
+            .with_position(Pos2::new(x, y))
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_always_on_top()
+            .with_taskbar(false)
+            .with_resizable(false)
+            .with_active(true);
+        self.menu = Some(MenuWindow {
+            builder,
+            target_origin,
+            entries,
+            size,
+            highlight: None,
+            frames: 0,
+            was_focused: false,
+            position_checked: false,
+            passthrough: None,
+        });
+        info!(
+            "bubble menu opened on monitor {} at ({left}, {top})",
+            monitor.name
+        );
+    }
+
+    fn show_menu(&mut self, ctx: &egui::Context, pointer: Option<GlobalPointer>) {
+        let Some(menu) = &self.menu else {
+            return;
+        };
+        let builder = menu.builder.clone();
+        let mut chosen = None;
+        ctx.show_viewport_immediate(menu_id(), builder, |ui, _class| {
+            chosen = self.menu_ui(ui, pointer);
+        });
+        if let Some(action) = chosen {
+            self.menu_action(action, MenuSource::Bubble);
+        }
+    }
+
+    /// One frame of the bubble menu; returns the item chosen.
+    fn menu_ui(&mut self, ui: &mut Ui, pointer: Option<GlobalPointer>) -> Option<MenuAction> {
+        let ctx = ui.ctx().clone();
+        let (ppp, outer_rect, focused, escape, close_requested) = ctx.input(|input| {
+            let viewport = input.viewport();
+            (
+                viewport.native_pixels_per_point.unwrap_or(1.0),
+                viewport.outer_rect,
+                viewport.focused,
+                input.key_pressed(egui::Key::Escape),
+                viewport.close_requested(),
+            )
+        });
+        let menu = self.menu.as_mut()?;
+        let frame = Rect::from_min_size(ui.max_rect().min + Vec2::splat(MENU_MARGIN), menu.size);
+        menu.frames += 1;
+        let first_frame = menu.frames == 1;
+        if first_frame {
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
+        if !menu.position_checked
+            && let Some(rect) = outer_rect
+        {
+            menu.position_checked = true;
+            let actual = geometry::to_phys(rect.min.x, rect.min.y, ppp);
+            if (actual.0 - menu.target_origin.0).abs() > 1
+                || (actual.1 - menu.target_origin.1).abs() > 1
+            {
+                debug!(
+                    "bubble menu at {actual:?} px instead of {:?}: moved with its own scale {ppp}",
+                    menu.target_origin
+                );
+                move_window(&ctx, menu.target_origin, ppp);
+            }
+        }
+        let mut close_reason = None;
+        match focused {
+            Some(true) => menu.was_focused = true,
+            Some(false) if menu.was_focused => close_reason = Some("focus loss"),
+            _ => {}
+        }
+        if close_requested {
+            close_reason = Some("closed by the OS");
+        }
+        if escape {
+            close_reason = Some("Esc");
+        }
+        let wanted_passthrough = match (outer_rect, pointer) {
+            (Some(rect), Some(pointer)) => {
+                !shown_rect(rect, frame, MENU_MARGIN, ppp).contains(pointer.x, pointer.y)
+            }
+            _ => false,
+        };
+        if menu.passthrough != Some(wanted_passthrough) {
+            ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(wanted_passthrough));
+            menu.passthrough = Some(wanted_passthrough);
+        }
+        let chosen = menu::menu_ui(ui, frame, &menu.entries, &mut menu.highlight);
+        if first_frame {
+            self.fix_up_windows("bubble menu");
+        }
+        if chosen.is_some() {
+            close_reason = Some("item chosen");
+        }
+        if let Some(reason) = close_reason {
+            info!("bubble menu closed: {reason}");
+            if reason == "focus loss" {
+                self.closed_by_focus = Some((Instant::now(), Closing::Menu));
+            }
+            self.menu = None;
+        }
+        chosen
+    }
 }
 
+/// The primary monitor, or the first one when none is.
+fn primary_monitor(monitors: &[Monitor]) -> Option<&Monitor> {
+    monitors
+        .iter()
+        .find(|monitor| monitor.primary)
+        .or(monitors.first())
+}
+
+fn surface_name(kind: Surface) -> &'static str {
+    match kind {
+        Surface::Panel => "panel",
+        Surface::HotkeyOverlay => "hotkey overlay",
+    }
+}
+
+/// The visible part of a window whose outer rect is `outer`, `margin` points inside it, in
+/// physical pixels.
+fn shown_rect(outer: Rect, visible: Rect, margin: f32, ppp: f32) -> PhysRect {
+    let (x, y) = geometry::to_phys(outer.min.x, outer.min.y, ppp);
+    let margin = geometry::length_to_phys(margin, ppp);
+    PhysRect::from_origin_size(
+        x + margin,
+        y + margin,
+        geometry::length_to_phys(visible.width(), ppp),
+        geometry::length_to_phys(visible.height(), ppp),
+    )
+}
 /// The engine commands of a saved edit: the fields first, then the move (docs/specs.md, section
 /// 4.8).
 fn edit_commands(edit: Edit) -> Vec<Command> {
@@ -909,13 +1434,13 @@ fn resize_cursor(direction: ResizeDirection) -> CursorIcon {
     }
 }
 
-/// The saved size, at least the minimum and at most the work area.
-fn panel_size_within(size: PanelSize, work_area: PhysRect, ppp: f32) -> Vec2 {
+/// The saved size, at least `min` and at most the work area.
+fn size_within(size: PanelSize, min: Vec2, work_area: PhysRect, ppp: f32) -> Vec2 {
     let max = Vec2::new(
         work_area.width() as f32 / ppp,
         work_area.height() as f32 / ppp,
     );
-    let min = Vec2::from(PANEL_MIN_SIZE).min(max);
+    let min = min.min(max);
     Vec2::new(size.width, size.height).clamp(min, max)
 }
 
@@ -924,13 +1449,24 @@ fn move_window(ctx: &egui::Context, origin: (i32, i32), ppp: f32) {
     ctx.send_viewport_cmd(ViewportCommand::OuterPosition(Pos2::new(x, y)));
 }
 
-fn panel_id() -> ViewportId {
-    ViewportId::from_hash_of("panel")
+fn surface_id(kind: Surface) -> ViewportId {
+    match kind {
+        Surface::Panel => ViewportId::from_hash_of("panel"),
+        Surface::HotkeyOverlay => ViewportId::from_hash_of("hotkey-overlay"),
+    }
 }
 
-/// The panel's content layer, scaled by the opening motion.
-fn panel_layer() -> LayerId {
-    LayerId::new(Order::Middle, Id::unique("panel-content"))
+fn menu_id() -> ViewportId {
+    ViewportId::from_hash_of("bubble-menu")
+}
+
+/// The content layer of the panel or the hotkey overlay, scaled by the opening motion.
+fn surface_layer(kind: Surface) -> LayerId {
+    let id = match kind {
+        Surface::Panel => Id::unique("panel-content"),
+        Surface::HotkeyOverlay => Id::unique("hotkey-overlay-content"),
+    };
+    LayerId::new(Order::Middle, id)
 }
 
 #[cfg(test)]
@@ -938,27 +1474,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_saved_panel_size_is_kept_between_the_minimum_and_the_work_area() {
+    fn the_saved_size_is_kept_between_the_minimum_and_the_work_area() {
         let work_area = PhysRect::from_origin_size(0, 0, 1920, 1040);
         let size = |width, height| PanelSize { width, height };
+        let panel_min = Vec2::from(PANEL_MIN_SIZE);
         assert_eq!(
-            panel_size_within(size(380.0, 560.0), work_area, 1.0),
+            size_within(size(380.0, 560.0), panel_min, work_area, 1.0),
             Vec2::new(380.0, 560.0)
         );
         assert_eq!(
-            panel_size_within(size(100.0, 100.0), work_area, 1.0),
+            size_within(size(100.0, 100.0), panel_min, work_area, 1.0),
             Vec2::new(320.0, 400.0)
         );
         assert_eq!(
-            panel_size_within(size(3000.0, 3000.0), work_area, 1.25),
+            size_within(size(3000.0, 3000.0), panel_min, work_area, 1.25),
             Vec2::new(1536.0, 832.0)
+        );
+        assert_eq!(
+            size_within(
+                size(100.0, 100.0),
+                Vec2::from(OVERLAY_MIN_SIZE),
+                work_area,
+                1.0
+            ),
+            Vec2::new(480.0, 320.0)
         );
     }
 
     #[test]
     fn a_press_on_the_disc_counts_only_when_the_bubble_takes_clicks() {
         let disc = PhysRect::from_origin_size(100, 100, 52, 52);
-        let at = |x, y, primary_down| GlobalPointer { x, y, primary_down };
+        let at = |x, y, primary_down| GlobalPointer {
+            x,
+            y,
+            primary_down,
+            secondary_down: false,
+        };
         assert!(is_global_press(false, at(126, 126, true), disc, true));
         assert!(
             !is_global_press(true, at(126, 126, true), disc, true),

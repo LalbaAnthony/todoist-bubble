@@ -86,6 +86,7 @@ impl Platform {
             x: reply.root_x.into(),
             y: reply.root_y.into(),
             primary_down: reply.mask.contains(KeyButMask::BUTTON1),
+            secondary_down: reply.mask.contains(KeyButMask::BUTTON3),
         })
     }
 

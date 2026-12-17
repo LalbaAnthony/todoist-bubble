@@ -11,9 +11,10 @@ use bubble_core::{Auth, Lists, OperationId, PendingTask, Snapshot, TaskRow};
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use chrono_tz::Tz;
 use eframe::egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Galley, Id, Key, Layout,
-    Painter, Popup, Pos2, Rect, Response, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind,
-    TextEdit, TextFormat, Ui, UiBuilder, Vec2, WidgetInfo, text::LayoutJob, text::TextWrapping,
+    Align, Align2, Color32, CornerRadius, CursorIcon, EventFilter, FontId, Frame, Galley, Id, Key,
+    Layout, Modifiers, Painter, Popup, Pos2, Rect, Response, Role, ScrollArea, Sense, Shape,
+    Stroke, StrokeKind, TextEdit, TextFormat, Ui, UiBuilder, Vec2, WidgetInfo, text::LayoutJob,
+    text::TextWrapping,
 };
 use fluent_bundle::FluentArgs;
 use todoist_api::{Priority, TaskId};
@@ -25,13 +26,15 @@ use crate::editor_view::{self, EditorAction, EditorContext};
 use crate::failed_view::{self, FailedAction};
 use crate::format;
 use crate::i18n::{I18n, Msg};
+use crate::keyboard::{Nav, NavEffect, NavKey, NavRow, Zone};
 use crate::theme::{
     BORDER_WIDTH, CHECK_MARK_SIZE, CHECK_MARK_WIDTH, CHECKBOX_DASH, CHECKBOX_DASH_GAP,
     CHECKBOX_RING_WIDTH, CHECKBOX_SIZE, EMPTY_STATE_PADDING_Y, FIELD_PADDING_X, FOCUS_RING_WIDTH,
     FOOTER_BUTTON_HEIGHT, FOOTER_HEIGHT, ICON_SIZE, ICON_SIZE_FOOTER, ICON_SIZE_META,
-    ICON_SIZE_META_SMALL, QUICK_ADD_HEIGHT, RADIUS_CONTROL, RADIUS_ROUND, SPACE_1, SPACE_2,
-    SPACE_3, SPACE_4, SPACE_5, SPACE_6, SPACE_7, SPACE_9, TAB_BAR_HEIGHT, TAB_UNDERLINE,
-    TYPE_CONTROL, TYPE_META, TYPE_META_STRONG, TYPE_QUICK_ADD, TYPE_SECTION, TYPE_TASK, Tokens,
+    ICON_SIZE_META_SMALL, Mode, QUICK_ADD_HEIGHT, QUICK_ADD_HEIGHT_OVERLAY, RADIUS_CONTROL,
+    RADIUS_ROUND, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6, SPACE_7, SPACE_8, SPACE_9,
+    TAB_BAR_HEIGHT, TAB_UNDERLINE, TYPE_CONTROL, TYPE_META, TYPE_META_STRONG, TYPE_QUICK_ADD,
+    TYPE_SECTION, TYPE_TASK, Tokens,
 };
 use crate::ui_state::Tab;
 use crate::widgets::{self, Button, State, icon};
@@ -41,8 +44,30 @@ pub const SYNCING_SHOWN_AFTER: Duration = Duration::from_secs(1);
 /// A change or a quick-add waiting for Todoist shows as waiting once it has waited this long, so
 /// that a quick answer does not flicker (lot 7a decision).
 pub const WAITING_SHOWN_AFTER: Duration = Duration::from_secs(1);
-/// The panel's quick-add block: its padding around the input.
-const QUICK_ADD_BLOCK_HEIGHT: f32 = SPACE_6 + QUICK_ADD_HEIGHT + SPACE_4;
+/// The window the panel's content shows in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Panel,
+    /// The hotkey overlay: a taller quick-add input with more room around it, and the keyboard
+    /// navigation of `keyboard` (docs/specs.md, section 4.4).
+    HotkeyOverlay,
+}
+
+impl Surface {
+    /// The quick-add input's distance from the window's top and sides, and its height.
+    fn quick_add(self) -> (f32, f32) {
+        match self {
+            Self::Panel => (SPACE_6, QUICK_ADD_HEIGHT),
+            Self::HotkeyOverlay => (SPACE_8, QUICK_ADD_HEIGHT_OVERLAY),
+        }
+    }
+
+    /// The quick-add block: the input with its padding, and `space_4` above the tabs.
+    fn quick_add_block_height(self) -> f32 {
+        let (padding, height) = self.quick_add();
+        padding + height + SPACE_4
+    }
+}
 
 /// Whether something made at `since` has waited long enough at `now` to show as waiting.
 pub fn shows_as_waiting(since: DateTime<Utc>, now: DateTime<Utc>) -> bool {
@@ -417,6 +442,10 @@ pub struct PanelInput<'a> {
     pub completing: &'a [(TaskId, RowPhase)],
     /// The moment the waiting marks and the Pending section are checked against.
     pub now: DateTime<Utc>,
+    pub surface: Surface,
+    /// The keyboard navigation of `PanelState::nav` takes its keys and the keyboard focus it
+    /// needs: off in the gallery, which only shows it.
+    pub keys: bool,
 }
 
 /// What the user did in the panel this frame.
@@ -449,6 +478,8 @@ pub struct PanelState {
     /// A press outside the editor saved it: the rows take no click until the button is up, so that
     /// a click on another row only saves (lot 7b decision).
     rows_blocked: bool,
+    /// The keyboard navigation, while the hotkey overlay shows the content.
+    pub nav: Option<Nav>,
 }
 
 impl PanelState {
@@ -459,6 +490,7 @@ impl PanelState {
             editor: None,
             failed_open: false,
             rows_blocked: false,
+            nav: None,
         }
     }
 
@@ -599,7 +631,7 @@ pub fn show(
     state.before_drawing(ui, input.data, popup_open, &mut output);
     let quick_add = Rect::from_min_size(
         visible.min,
-        Vec2::new(visible.width(), QUICK_ADD_BLOCK_HEIGHT),
+        Vec2::new(visible.width(), input.surface.quick_add_block_height()),
     );
     let tabs = Rect::from_min_size(
         Pos2::new(visible.left(), quick_add.bottom()),
@@ -616,7 +648,17 @@ pub fn show(
 
     let failed = input.data.map_or(0, |data| data.lists.failed.len());
     let entry = (!state.failed_open && failed > 0).then_some(failed);
-    if footer_ui(ui, footer_rect, input.footer, entry, i18n) {
+    let keyboard = keyboard_ui(
+        ui,
+        visible,
+        input,
+        state,
+        popup_open,
+        entry.is_some(),
+        &mut output,
+    );
+    let entry_focused = keyboard.zone == Some(Zone::FailedEntry);
+    if footer_ui(ui, footer_rect, input.footer, entry, entry_focused, i18n) {
         state.failed_open = true;
     }
     if state.failed_open
@@ -632,19 +674,28 @@ pub fn show(
         return output;
     }
 
-    output.added = quick_add_ui(
+    let (added, typing) = quick_add_ui(
         ui,
         quick_add,
+        input,
         &mut state.draft,
-        input.quick_add_hint,
-        &i18n.text(Msg::QuickAddLabel),
-        input.focus_quick_add,
+        input.focus_quick_add || keyboard.focus_input,
     );
-    if tab_bar(ui, tabs, input.data, &mut state.tab, i18n) {
+    output.added = added;
+    // A click in the input gives it the keyboard back.
+    if typing && let Some(nav) = state.nav.as_mut() {
+        nav.zone = Zone::Input;
+    }
+    let tabs_focused = keyboard.zone == Some(Zone::Tabs);
+    if tab_bar(ui, tabs, input.data, &mut state.tab, tabs_focused, i18n) {
         output.tab_changed = true;
     }
 
     let shown = state.tab;
+    let selection = RowSelection {
+        id: keyboard.selected.as_ref(),
+        scroll: keyboard.moved,
+    };
     let mut editor_action = None;
     let mut open = None;
     ui.scope_builder(
@@ -665,7 +716,7 @@ pub fn show(
                 };
                 let blocked = state.rows_blocked;
                 if shown == Tab::Today {
-                    pending_section_ui(ui, data, input, blocked, &mut output.completed);
+                    pending_section_ui(ui, data, input, blocked, selection, &mut output.completed);
                 }
                 for block in data.blocks(shown) {
                     if let Block::Row(row) = block
@@ -688,7 +739,7 @@ pub fn show(
                         }
                         continue;
                     }
-                    match block_ui(ui, block, input, blocked) {
+                    match block_ui(ui, block, input, blocked, selection) {
                         Some(BlockAction::OpenUpcoming) => {
                             state.tab = Tab::Upcoming;
                             output.tab_changed = true;
@@ -714,23 +765,212 @@ pub fn show(
     output
 }
 
-/// The quick-add input in its block; returns the text entered with `Enter`, when it is not blank.
+/// The keyboard navigation this frame, as the content draws it.
+#[derive(Debug, Default)]
+struct Keyboard {
+    /// Where the keyboard is, while the navigation runs: not while the editor, the failed changes
+    /// list or a list is open.
+    zone: Option<Zone>,
+    selected: Option<TaskId>,
+    /// The selection moved this frame: its row scrolls into view.
+    moved: bool,
+    /// The quick-add input takes the keyboard focus.
+    focus_input: bool,
+}
+
+/// The selected row and whether it scrolls into view.
+#[derive(Clone, Copy, Debug)]
+struct RowSelection<'a> {
+    id: Option<&'a TaskId>,
+    scroll: bool,
+}
+
+impl RowSelection<'_> {
+    fn of(&self, id: &TaskId) -> RowSelected {
+        match self.id {
+            Some(selected) if selected == id => RowSelected::Yes {
+                scroll: self.scroll,
+            },
+            _ => RowSelected::No,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowSelected {
+    No,
+    Yes { scroll: bool },
+}
+
+/// The hotkey overlay's keyboard navigation (lot 8 decisions): handles its keys before anything
+/// is drawn, and holds the keyboard focus while it is outside the quick-add input.
+fn keyboard_ui(
+    ui: &Ui,
+    visible: Rect,
+    input: &PanelInput<'_>,
+    state: &mut PanelState,
+    popup_open: bool,
+    failed_entry: bool,
+    output: &mut PanelOutput,
+) -> Keyboard {
+    let Some(mut nav) = state.nav.take() else {
+        return Keyboard::default();
+    };
+    let rows = nav_rows(input, state.tab);
+    nav.sync(&rows);
+    let running = |state: &PanelState| state.editor.is_none() && !state.failed_open && !popup_open;
+    if !running(state) {
+        state.nav = Some(nav);
+        return Keyboard::default();
+    }
+    let zone_before = nav.zone;
+    let selected_before = nav.selected().cloned();
+    if input.keys {
+        for key in take_nav_keys(ui, nav.zone) {
+            match nav.key(key, state.tab, &rows, failed_entry) {
+                NavEffect::None => continue,
+                NavEffect::SwitchTab(tab) => {
+                    state.tab = tab;
+                    output.tab_changed = true;
+                }
+                NavEffect::Complete(id) => output.completed.push(id),
+                NavEffect::Edit(id) => {
+                    if let Some(data) = input.data {
+                        state.open_editor(data, &id, output);
+                    }
+                }
+                NavEffect::OpenFailed => state.failed_open = true,
+            }
+            // The lists or the content changed: the next keys wait for the next frame.
+            break;
+        }
+    }
+    let mut keyboard = Keyboard::default();
+    if running(state) {
+        let nothing_focused = ui.memory(|memory| memory.focused().is_none());
+        keyboard = Keyboard {
+            zone: Some(nav.zone),
+            selected: nav.selected().cloned(),
+            moved: nav.selected() != selected_before.as_ref(),
+            focus_input: input.keys
+                && nav.zone == Zone::Input
+                && (zone_before != Zone::Input || nothing_focused),
+        };
+        if input.keys && nav.zone != Zone::Input {
+            hold_focus(ui, visible);
+        }
+    }
+    state.nav = Some(nav);
+    keyboard
+}
+
+/// The rows of `tab` the keyboard goes through, in the order they show: the Pending section's,
+/// then the list's.
+fn nav_rows(input: &PanelInput<'_>, tab: Tab) -> Vec<NavRow> {
+    let Some(data) = input.data else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    let mut push = |id: &TaskId, editable: bool| {
+        let phase = phase_of(input.completing, id);
+        if phase == Some(RowPhase::Gone) {
+            return;
+        }
+        let idle = phase.is_none();
+        rows.push(NavRow {
+            id: id.clone(),
+            editable: editable && idle,
+            completable: idle,
+        });
+    };
+    if tab == Tab::Today {
+        for task in data.pending(input.now) {
+            push(&task.id, false);
+        }
+    }
+    for block in data.blocks(tab) {
+        if let Block::Row(row) = block {
+            push(&row.id, true);
+        }
+    }
+    rows
+}
+
+/// The navigation's keys pressed this frame, taken from the widgets: in the input only those that
+/// leave it, so that the others edit the text.
+fn take_nav_keys(ui: &Ui, zone: Zone) -> Vec<NavKey> {
+    ui.input_mut(|input| {
+        let shift_only = input.modifiers == Modifiers::SHIFT;
+        let plain = input.modifiers.is_none();
+        let mut keys = Vec::new();
+        if shift_only && input.consume_key(Modifiers::SHIFT, Key::Tab) {
+            keys.push(NavKey::ShiftTab);
+        }
+        if !plain {
+            return keys;
+        }
+        let mut take = |key, nav_key| {
+            if input.consume_key(Modifiers::NONE, key) {
+                keys.push(nav_key);
+            }
+        };
+        take(Key::Tab, NavKey::Tab);
+        take(Key::ArrowDown, NavKey::Down);
+        if zone != Zone::Input {
+            take(Key::ArrowUp, NavKey::Up);
+            take(Key::ArrowLeft, NavKey::Left);
+            take(Key::ArrowRight, NavKey::Right);
+            take(Key::Home, NavKey::Home);
+            take(Key::End, NavKey::End);
+            take(Key::Space, NavKey::Space);
+            take(Key::Enter, NavKey::Enter);
+        }
+        keys
+    })
+}
+
+/// Keeps the keyboard focus on an invisible widget while the tabs, the rows or the failed changes
+/// entry have the keyboard, so that egui moves it nowhere and no widget takes the keys.
+fn hold_focus(ui: &Ui, visible: Rect) {
+    let id = ui.make_persistent_id("overlay-keyboard");
+    let response = ui.interact(
+        Rect::from_min_size(visible.min, Vec2::splat(1.0)),
+        id,
+        Sense::focusable_noninteractive(),
+    );
+    if !response.has_focus() {
+        response.request_focus();
+    }
+    ui.memory_mut(|memory| {
+        memory.set_focus_lock_filter(
+            id,
+            EventFilter {
+                tab: true,
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                escape: false,
+            },
+        );
+    });
+}
+
+/// The quick-add input in its block; returns the text entered with `Enter`, when it is not blank,
+/// and whether the input has the keyboard focus.
 fn quick_add_ui(
     ui: &mut Ui,
     block: Rect,
+    input: &PanelInput<'_>,
     draft: &mut String,
-    hint: &str,
-    label: &str,
     focus: bool,
-) -> Option<String> {
+) -> (Option<String>, bool) {
     let tokens = Tokens::of(ui);
     let color = &tokens.color;
+    let hint = input.quick_add_hint;
+    let label = input.i18n.text(Msg::QuickAddLabel);
+    let (padding, height) = input.surface.quick_add();
     let field = Rect::from_min_max(
-        block.min + Vec2::splat(SPACE_6),
-        Pos2::new(
-            block.right() - SPACE_6,
-            block.top() + SPACE_6 + QUICK_ADD_HEIGHT,
-        ),
+        block.min + Vec2::splat(padding),
+        Pos2::new(block.right() - padding, block.top() + padding + height),
     );
     let background = ui.painter().add(Shape::Noop);
     let icon_center = Pos2::new(
@@ -749,10 +989,17 @@ fn quick_add_ui(
         .frame(Frame::NONE)
         .align(Align2::LEFT_CENTER)
         .desired_width(text_rect.width())
-        .min_size(text_rect.size());
+        .min_size(text_rect.size())
+        // In the overlay `Tab` moves the keyboard to the tabs, not to the next widget.
+        .event_filter(EventFilter {
+            tab: input.keys && input.surface == Surface::HotkeyOverlay,
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            escape: false,
+        });
     let response = ui.put(text_rect, edit);
     ui.ctx()
-        .accesskit_node_builder(response.id, |node| node.set_label(label));
+        .accesskit_node_builder(response.id, |node| node.set_label(label.as_str()));
     if focus {
         response.request_focus();
     }
@@ -792,7 +1039,7 @@ fn quick_add_ui(
         border,
         StrokeKind::Inside,
     );
-    added
+    (added, response.has_focus())
 }
 
 /// The quick-adds Todoist has not created yet, at the top of the Today tab.
@@ -801,6 +1048,7 @@ fn pending_section_ui(
     data: &PanelData,
     input: &PanelInput<'_>,
     blocked: bool,
+    selection: RowSelection<'_>,
     completed: &mut Vec<TaskId>,
 ) {
     let i18n = input.i18n;
@@ -828,17 +1076,30 @@ fn pending_section_ui(
             dashed: true,
             editable: false,
         };
-        let clicked = task_row_ui(ui, &look, phase, i18n, blocked, |painter, rect, tokens| {
-            let muted = tokens.color.text_muted;
-            MetaItem {
-                glyph: icon::ARROWS_CLOCKWISE,
-                icon_size: ICON_SIZE_META,
-                gap: SPACE_2,
-                text: Some(painter.layout_no_wrap(not_parsed.clone(), TYPE_META.font_id(), muted)),
-                color: muted,
-            }
-            .paint(painter, rect.left(), rect.center().y);
-        });
+        let selected = selection.of(&task.id);
+        let clicked = task_row_ui(
+            ui,
+            &look,
+            phase,
+            selected,
+            i18n,
+            blocked,
+            |painter, rect, tokens| {
+                let muted = tokens.color.text_muted;
+                MetaItem {
+                    glyph: icon::ARROWS_CLOCKWISE,
+                    icon_size: ICON_SIZE_META,
+                    gap: SPACE_2,
+                    text: Some(painter.layout_no_wrap(
+                        not_parsed.clone(),
+                        TYPE_META.font_id(),
+                        muted,
+                    )),
+                    color: muted,
+                }
+                .paint(painter, rect.left(), rect.center().y);
+            },
+        );
         if clicked == RowClick::Complete {
             completed.push(task.id.clone());
         }
@@ -852,8 +1113,16 @@ fn phase_of(completing: &[(TaskId, RowPhase)], id: &TaskId) -> Option<RowPhase> 
         .map(|(_, phase)| *phase)
 }
 
-/// Returns whether the user picked another tab.
-fn tab_bar(ui: &mut Ui, rect: Rect, data: Option<&PanelData>, tab: &mut Tab, i18n: &I18n) -> bool {
+/// Returns whether the user picked another tab. `focused`: the keyboard is on the tabs, shown by the
+/// focus ring around the active one.
+fn tab_bar(
+    ui: &mut Ui,
+    rect: Rect,
+    data: Option<&PanelData>,
+    tab: &mut Tab,
+    focused: bool,
+    i18n: &I18n,
+) -> bool {
     let tokens = Tokens::of(ui);
     let color = &tokens.color;
     let painter = ui.painter().clone();
@@ -915,21 +1184,26 @@ fn tab_bar(ui: &mut Ui, rect: Rect, data: Option<&PanelData>, tab: &mut Tab, i18
                 color.accent,
             );
         }
+        if active && focused {
+            let ring = button.shrink2(Vec2::new(0.0, SPACE_2));
+            widgets::paint_focus_ring(&painter, ring, RADIUS_CONTROL, tokens);
+        }
         x += width + SPACE_9;
     }
     changed
 }
 
 /// The footer: the sync status, and the failed changes entry when `failed` is given; returns
-/// whether the entry was clicked.
+/// whether the entry was clicked. `entry_focused`: the keyboard is on the entry.
 fn footer_ui(
     ui: &mut Ui,
     rect: Rect,
     status: &FooterStatus,
     failed: Option<usize>,
+    entry_focused: bool,
     i18n: &I18n,
 ) -> bool {
-    let entry = failed.map(|count| failed_entry_ui(ui, rect, count, i18n));
+    let entry = failed.map(|count| failed_entry_ui(ui, rect, count, entry_focused, i18n));
     let room_right = entry
         .as_ref()
         .map_or(rect.right() - SPACE_7, |(response, _)| {
@@ -940,7 +1214,14 @@ fn footer_ui(
 }
 
 /// The "N failed changes" entry at the footer's right end; returns it with its label.
-fn failed_entry_ui(ui: &mut Ui, footer: Rect, count: usize, i18n: &I18n) -> (Response, String) {
+/// `focused`: the keyboard navigation is on it.
+fn failed_entry_ui(
+    ui: &mut Ui,
+    footer: Rect,
+    count: usize,
+    focused: bool,
+    i18n: &I18n,
+) -> (Response, String) {
     let tokens = Tokens::of(ui);
     let color = tokens.color.date_tomorrow;
     let mut args = FluentArgs::new();
@@ -982,7 +1263,7 @@ fn failed_entry_ui(ui: &mut Ui, footer: Rect, count: usize, i18n: &I18n) -> (Res
         galley,
         color,
     );
-    if state.focused {
+    if state.focused || focused {
         widgets::paint_focus_ring(painter, rect, RADIUS_CONTROL, tokens);
     }
     (response, label)
@@ -1067,6 +1348,7 @@ fn block_ui(
     block: &Block,
     input: &PanelInput<'_>,
     blocked: bool,
+    selection: RowSelection<'_>,
 ) -> Option<BlockAction> {
     let i18n = input.i18n;
     match block {
@@ -1111,9 +1393,18 @@ fn block_ui(
                 waiting: waiting.as_deref(),
                 pending_due,
             };
-            match task_row_ui(ui, &look, phase, i18n, blocked, |painter, rect, tokens| {
-                paint_meta(painter, rect, row, &meta, tokens);
-            }) {
+            let selected = selection.of(&row.id);
+            match task_row_ui(
+                ui,
+                &look,
+                phase,
+                selected,
+                i18n,
+                blocked,
+                |painter, rect, tokens| {
+                    paint_meta(painter, rect, row, &meta, tokens);
+                },
+            ) {
                 RowClick::None => None,
                 RowClick::Complete => Some(BlockAction::Complete(row.id.clone())),
                 RowClick::Edit => Some(BlockAction::Edit(row.id.clone())),
@@ -1219,10 +1510,13 @@ enum RowClick {
 
 /// Draws a row, its meta line drawn by `meta` in the given rect; returns what a click on it asked
 /// for. A completing row is struck through and takes no click; nor does any row while `blocked`.
+/// A row the keyboard selected shows the selection, and scrolls into view when it just moved.
+#[allow(clippy::too_many_arguments)]
 fn task_row_ui(
     ui: &mut Ui,
     look: &RowLook<'_>,
     phase: Option<RowPhase>,
+    selected: RowSelected,
     i18n: &I18n,
     blocked: bool,
     meta: impl FnOnce(&Painter, Rect, &Tokens),
@@ -1242,6 +1536,9 @@ fn task_row_ui(
     };
     let (rect, row_response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), full * share), sense);
+    if selected == (RowSelected::Yes { scroll: true }) {
+        ui.scroll_to_rect(rect, None);
+    }
     if editable {
         let label = i18n.text_with(Msg::RowEdit, &[("title", look.title)]);
         row_response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &label));
@@ -1289,7 +1586,17 @@ fn task_row_ui(
     let color = &tokens.color;
     let painter = ui.painter_at(rect);
     // The row's hover keeps the arrow: only the checkbox takes the hand (lot 7b decision).
-    if editable && (row_response.contains_pointer() || row_response.has_focus()) {
+    let selected = selected != RowSelected::No;
+    if selected {
+        // `surface_raised` stands out from `surface` in the dark theme only.
+        if tokens.mode == Mode::Dark {
+            painter.rect_filled(
+                rect,
+                CornerRadius::same(RADIUS_CONTROL),
+                color.surface_raised,
+            );
+        }
+    } else if editable && (row_response.contains_pointer() || row_response.has_focus()) {
         painter.rect_filled(rect, CornerRadius::ZERO, color.surface_sunken);
     }
     if editable && row_response.has_focus() {
@@ -1348,6 +1655,14 @@ fn task_row_ui(
         rect.bottom() - BORDER_WIDTH / 2.0,
         Stroke::new(BORDER_WIDTH, color.hairline),
     );
+    if selected {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(RADIUS_CONTROL),
+            Stroke::new(FOCUS_RING_WIDTH, color.accent),
+            StrokeKind::Inside,
+        );
+    }
     click
 }
 

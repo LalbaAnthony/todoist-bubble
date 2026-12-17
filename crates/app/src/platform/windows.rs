@@ -22,19 +22,20 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::HiDpi::{
-    GetAwarenessFromDpiAwarenessContext, GetDpiForMonitor, GetThreadDpiAwarenessContext,
-    MDT_EFFECTIVE_DPI,
+    GetAwarenessFromDpiAwarenessContext, GetDpiForMonitor, GetDpiForSystem, GetSystemMetricsForDpi,
+    GetThreadDpiAwarenessContext, MDT_EFFECTIVE_DPI,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetSystemMetrics,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
-    MONITORINFOF_PRIMARY, SM_SWAPBUTTON, SPI_GETCLIENTAREAANIMATION, STYLESTRUCT, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
-    SetWindowPos, SystemParametersInfoW, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT,
-    WM_STYLECHANGING, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    MONITORINFOF_PRIMARY, SM_CXSMICON, SM_SWAPBUTTON, SPI_GETCLIENTAREAANIMATION, STYLESTRUCT,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WM_NCACTIVATE, WM_NCCALCSIZE,
+    WM_NCDESTROY, WM_NCPAINT, WM_STYLECHANGING, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT,
 };
 #[cfg(feature = "wgpu")]
 use windows_sys::Win32::UI::WindowsAndMessaging::{GCLP_HBRBACKGROUND, SetClassLongPtrW};
@@ -62,6 +63,16 @@ pub fn animations_enabled() -> Result<bool, String> {
     } else {
         Ok(animations != 0)
     }
+}
+
+/// The notification area's icon size at the system scale: 16 px at 100 %, 20 at 125 %, and so on.
+pub fn small_icon_size() -> u32 {
+    // SAFETY: plain query calls without pointers.
+    let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) };
+    u32::try_from(size)
+        .ok()
+        .filter(|size| *size > 0)
+        .unwrap_or(16)
 }
 
 /// The class winit registers for its windows: the bubble and the panel.
@@ -104,13 +115,23 @@ impl Platform {
         }
         // SAFETY: plain query calls without pointers.
         let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
-        let primary = if swapped { VK_RBUTTON } else { VK_LBUTTON };
-        // SAFETY: plain query call without pointers.
-        let state = unsafe { GetAsyncKeyState(i32::from(primary)) };
+        let (primary, secondary) = if swapped {
+            (VK_RBUTTON, VK_LBUTTON)
+        } else {
+            (VK_LBUTTON, VK_RBUTTON)
+        };
+        // SAFETY: plain query calls without pointers.
+        let (primary, secondary) = unsafe {
+            (
+                GetAsyncKeyState(i32::from(primary)),
+                GetAsyncKeyState(i32::from(secondary)),
+            )
+        };
         Ok(GlobalPointer {
             x: point.x,
             y: point.y,
-            primary_down: state < 0,
+            primary_down: primary < 0,
+            secondary_down: secondary < 0,
         })
     }
 

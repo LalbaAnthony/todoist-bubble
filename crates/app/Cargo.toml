@@ -30,6 +30,8 @@ eframe.workspace = true
 egui-phosphor = { version = "0.15.0", features = ["fill"] }
 fluent-bundle = "0.16.0"
 fontique = { version = "0.13.0", default-features = false, features = ["system", "fontconfig-dlopen"] }
+# The global hotkey (docs/specs.md, section 4.4): a hidden window on Windows, an X11 grab thread on Linux.
+global-hotkey = "0.11.0"
 keyring-core.workspace = true
 log = "0.4.35"
 # The UI state saved in the cache's kv table, as JSON.
@@ -41,6 +43,9 @@ tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] 
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
+# The tray icon and its native menu (docs/specs.md, section 4.10): Win32 on Windows; on Linux its ksni
+# backend, a StatusNotifierItem over D-Bus without GTK.
+tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
 # The language identifiers fluent-bundle takes.
 unic-langid = "0.9.6"
 

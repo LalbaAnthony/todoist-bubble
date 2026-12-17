@@ -15,11 +15,11 @@ const BADGE_MAX: u32 = 99;
 
 /// The mark in a 24-unit box: the check's three points, the dot's center and radius, and the
 /// stroke width.
-const MARK_CHECK: [[f32; 2]; 3] = [[6.5, 12.5], [10.0, 16.0], [17.0, 8.5]];
-const MARK_DOT: [f32; 2] = [18.5, 5.0];
-const MARK_DOT_RADIUS: f32 = 1.8;
-const MARK_STROKE: f32 = 2.5;
-const MARK_BOX: f32 = 24.0;
+pub const MARK_CHECK: [[f32; 2]; 3] = [[6.5, 12.5], [10.0, 16.0], [17.0, 8.5]];
+pub const MARK_DOT: [f32; 2] = [18.5, 5.0];
+pub const MARK_DOT_RADIUS: f32 = 1.8;
+pub const MARK_STROKE: f32 = 2.5;
+pub const MARK_BOX: f32 = 24.0;
 
 /// The disc diameter of a bubble size, in points.
 pub fn disc_diameter(size: BubbleSize) -> f32 {

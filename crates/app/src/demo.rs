@@ -1,8 +1,9 @@
 //! `todoist-bubble --demo`: the real bubble, panel and engine with sample tasks, a developer tool.
 //! It reads no settings, keyring or cache and never reaches Todoist: the engine runs without a
 //! token on a cache in memory filled with the samples, so changes wait in its queue and the panel
-//! always shows the offline state. The bubble starts at the bottom-right corner; its position and
-//! the panel size last until it quits. The theme and the language follow the OS, the Todoist
+//! always shows the offline state. The bubble starts at the bottom-right corner; its position, the
+//! panel and hotkey overlay sizes and Show bubble last until it quits. It shows the tray icon and
+//! registers the default hotkey; its menus have no logs folder. The theme and the language follow the OS, the Todoist
 //! account's language follows the UI's, and the sample day is today in UTC.
 
 use std::sync::Arc;
@@ -10,19 +11,22 @@ use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
 use bubble_core::{
-    BubbleSize, Engine, EngineConfig, EngineHandle, Event, Language, LogLevel, Notify, Store,
-    Theme, TokenVault,
+    BubbleSize, DEFAULT_HOTKEY, Engine, EngineConfig, EngineHandle, Event, Language, LogLevel,
+    Notify, Snapshot, Store, Theme, TokenVault,
 };
 use chrono::{DateTime, Days, NaiveDate, Utc};
-use eframe::egui::{self, Color32};
+use eframe::egui::{self, Color32, ViewportCommand, ViewportId};
 use serde_json::{Value, json};
 use todoist_api::{ApiToken, SyncResponse};
 use tracing::{debug, error, info};
 
+use crate::hotkey::Hotkey;
 use crate::i18n::{self, I18n, Locale};
-use crate::overlay::{self, Overlay};
+use crate::overlay::{self, Overlay, Request};
 use crate::platform::{self, Platform};
-use crate::ui::Repaint;
+use crate::shell::Shell;
+use crate::theme::Mode;
+use crate::ui::{self, Repaint};
 use crate::ui_state::UiState;
 use crate::{fonts, logging, theme};
 
@@ -84,10 +88,15 @@ pub fn run() -> Result<(), String> {
                 size,
                 animations,
                 UiState::default(),
+                true,
             );
             Ok(Box::new(Demo {
                 overlay,
                 engine: handle,
+                look: (mode, locale),
+                shell_started: false,
+                shell: None,
+                root_visible: None,
             }))
         }),
     );
@@ -112,6 +121,10 @@ impl TokenVault for NoVault {
 struct Demo {
     overlay: Overlay,
     engine: EngineHandle,
+    look: (Mode, Locale),
+    shell_started: bool,
+    shell: Option<Shell>,
+    root_visible: Option<bool>,
 }
 
 impl Demo {
@@ -122,6 +135,58 @@ impl Demo {
             }
         }
     }
+
+    /// The engine's state as the demo shows it: without a token the engine never reaches Todoist,
+    /// so the demo shows it as offline.
+    fn snapshot(&self) -> Snapshot {
+        let mut snapshot = self.engine.snapshots.borrow().clone();
+        snapshot.offline = true;
+        snapshot
+    }
+
+    /// The tray icon and the default hotkey, at the first frame.
+    fn start_shell(&mut self, ctx: &egui::Context) {
+        if std::mem::replace(&mut self.shell_started, true) {
+            return;
+        }
+        let hotkey = match Hotkey::parse(DEFAULT_HOTKEY) {
+            Ok(hotkey) => hotkey,
+            Err(err) => {
+                error!("demo: no tray icon nor hotkey, the default hotkey is unreadable: {err}");
+                return;
+            }
+        };
+        let snapshot = self.snapshot();
+        let shell = Shell::start(
+            ctx,
+            hotkey,
+            self.look,
+            &snapshot,
+            self.overlay.show_bubble(),
+            false,
+        );
+        self.overlay.set_menu_info(shell.hotkey_shown(), false);
+        self.shell = Some(shell);
+    }
+
+    /// Show bubble lasts until the demo quits; it has no logs folder.
+    fn handle_requests(&mut self, ctx: &egui::Context) {
+        for request in self.overlay.take_requests() {
+            match request {
+                Request::ShowBubble(on) => {
+                    if let Some(shell) = &self.shell {
+                        shell.set_show_bubble(on);
+                    }
+                    ui::wake_root(ctx);
+                }
+                Request::OpenLogs => debug!("demo: no logs folder to open"),
+                Request::Quit => {
+                    info!("demo: quit chosen in a menu");
+                    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+                }
+            }
+        }
+    }
 }
 
 impl eframe::App for Demo {
@@ -129,7 +194,7 @@ impl eframe::App for Demo {
         Color32::TRANSPARENT.to_normalized_gamma_f32()
     }
 
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         loop {
             match self.engine.events.try_recv() {
                 Ok(Event::Lists(lists)) => self.overlay.set_lists(lists),
@@ -141,15 +206,29 @@ impl eframe::App for Demo {
                 }
             }
         }
+        self.start_shell(ctx);
+        let snapshot = self.snapshot();
+        if let Some(shell) = &mut self.shell {
+            if shell.dispatch(&mut self.overlay) {
+                ui::wake_root(ctx);
+            }
+            shell.update(&snapshot);
+        }
+        self.handle_requests(ctx);
         self.send_commands();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let mut snapshot = self.engine.snapshots.borrow().clone();
-        // Without a token the engine never reaches Todoist: the demo shows it as offline.
-        snapshot.offline = true;
+        let ctx = ui.ctx().clone();
+        let snapshot = self.snapshot();
         self.overlay.ui(ui, &snapshot);
         self.send_commands();
+        self.handle_requests(&ctx);
+        let visible = self.overlay.show_bubble();
+        if self.root_visible != Some(visible) {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(visible));
+            self.root_visible = Some(visible);
+        }
     }
 }
 

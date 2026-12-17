@@ -392,8 +392,26 @@ pub const PICKER_WEEKDAY_HEIGHT: f32 = 20.0;
 pub const EMPTY_STATE_PADDING_Y: f32 = 40.0;
 /// Transparent margin around the panel and the dialog windows, wide enough for `shadow.window`.
 pub const WINDOW_MARGIN: f32 = 40.0;
-/// Space between the bubble disc and the panel.
+/// Space between the bubble disc and the panel, and between the work area's edges and a panel
+/// opened at the tray corner.
 pub const PANEL_GAP: f32 = SPACE_4;
+/// Default hotkey overlay size (docs/specs.md, section 4.4).
+pub const OVERLAY_SIZE: [f32; 2] = [560.0, 480.0];
+pub const OVERLAY_MIN_SIZE: [f32; 2] = [480.0, 320.0];
+/// Transparent margin around the hotkey overlay, wide enough for `shadow.overlay`.
+pub const OVERLAY_MARGIN: f32 = 56.0;
+/// Transparent margin around the bubble menu, wide enough for `shadow.menu`.
+pub const MENU_MARGIN: f32 = 28.0;
+/// The bubble menu's separator: a hairline with this space above and below.
+pub const MENU_SEPARATOR_GAP: f32 = SPACE_2;
+/// The tray icon at its design size: the disc fills it, the status dot sits in its bottom-right
+/// corner with a transparent ring cut out of the disc. The sizes below are at this size, and
+/// scale with the icon.
+pub const TRAY_ICON_SIZE: f32 = 16.0;
+pub const TRAY_STATUS_DOT_SIZE: f32 = 7.0;
+pub const TRAY_STATUS_RING_WIDTH: f32 = 1.0;
+/// The application mark is this fraction of the tray icon's disc.
+pub const TRAY_MARK_RATIO: f32 = BUBBLE_MARK_RATIO;
 /// Width of the first-run and error windows' visible frame (docs/specs.md, section 4.11).
 pub const DIALOG_WIDTH: f32 = 420.0;
 pub const DIALOG_PADDING: f32 = SPACE_10;

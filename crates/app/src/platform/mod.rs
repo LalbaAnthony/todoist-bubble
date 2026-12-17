@@ -37,12 +37,47 @@ pub fn animations_enabled() -> bool {
     }
 }
 
+/// The side of the tray icon in pixels: the notification area's small icon size at the system scale on
+/// Windows; on Linux the StatusNotifierItem host scales the icon, given large enough.
+pub fn tray_icon_size() -> u32 {
+    #[cfg(windows)]
+    let size = windows::small_icon_size();
+    #[cfg(target_os = "linux")]
+    let size = 32;
+    size
+}
+
+/// Opens `folder` in the file manager: Explorer on Windows, `xdg-open` on Linux. Returns once the
+/// program started; a thread waits for it so that it leaves no zombie process.
+pub fn open_folder(folder: &std::path::Path) -> Result<(), String> {
+    let program = if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let mut child = std::process::Command::new(program)
+        .arg(folder)
+        .spawn()
+        .map_err(|err| format!("cannot run {program}: {err}"))?;
+    std::thread::Builder::new()
+        .name("open-folder".to_owned())
+        .spawn(move || {
+            // Explorer exits with 1 even when it opened the folder: only a failure to wait matters.
+            if let Err(err) = child.wait() {
+                tracing::debug!("waiting for {program} failed: {err}");
+            }
+        })
+        .map_err(|err| format!("cannot wait for {program}: {err}"))?;
+    Ok(())
+}
+
 /// The mouse pointer anywhere on the desktop, in physical pixels.
 #[derive(Clone, Copy, Debug)]
 pub struct GlobalPointer {
     pub x: i32,
     pub y: i32,
     pub primary_down: bool,
+    pub secondary_down: bool,
 }
 
 pub struct Platform {

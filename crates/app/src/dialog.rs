@@ -424,8 +424,17 @@ pub fn failure_message(failure: &SignInFailure, i18n: &I18n) -> String {
 
 /// A window's visible frame: its two shadows, `surface` and a `hairline` border.
 pub fn paint_window_frame(painter: &egui::Painter, frame: Rect, tokens: &Tokens) {
+    paint_frame(painter, frame, tokens, &tokens.shadow.window);
+}
+
+/// The hotkey overlay's frame: the window frame with `shadow_overlay`.
+pub fn paint_overlay_frame(painter: &egui::Painter, frame: Rect, tokens: &Tokens) {
+    paint_frame(painter, frame, tokens, &tokens.shadow.overlay);
+}
+
+fn paint_frame(painter: &egui::Painter, frame: Rect, tokens: &Tokens, shadows: &[egui::Shadow]) {
     let corner = CornerRadius::same(RADIUS_WINDOW);
-    for shadow in tokens.shadow.window {
+    for shadow in shadows {
         painter.add(shadow.as_shape(frame, corner));
     }
     painter.rect(

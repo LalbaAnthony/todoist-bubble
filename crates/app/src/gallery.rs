@@ -1,8 +1,8 @@
-//! `todoist-bubble --gallery`: every shared widget in each state, the bubble, the panel with its
-//! editor and failed changes list, the editor's lists and date picker, the first-run and error
-//! windows, the strings, and every token of docs/design.md, in light or dark and in English or
-//! French. A developer tool: it reads no settings, keyring or cache, and its own
-//! labels stay in English.
+//! `todoist-bubble --gallery`: every shared widget in each state, the bubble, its menu and the tray
+//! icon, the panel with its editor and failed changes list, the hotkey overlay with the keyboard
+//! selection, the editor's lists and date picker, the first-run and error windows, the strings,
+//! and every token of docs/design.md, in light or dark and in English or French. A developer tool:
+//! it reads no settings, keyring or cache, and its own labels stay in English.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -14,8 +14,9 @@ use bubble_core::{
 };
 use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Utc};
 use eframe::egui::{
-    Align, Color32, CornerRadius, Frame, Grid, Layout, Margin, Pos2, Rect, ScrollArea, Sense,
-    Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder,
+    Align, Color32, ColorImage, CornerRadius, Frame, Grid, Image, Layout, Margin, Pos2, Rect,
+    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
+    ViewportBuilder,
 };
 use todoist_api::{Priority, ProjectId, TaskId};
 use tracing::error;
@@ -26,14 +27,17 @@ use crate::dialog::{self, Content, Dialog, ErrorText, SignInForm};
 use crate::editor::Editor;
 use crate::editor_view;
 use crate::i18n::{self, I18n, Locale, Msg};
+use crate::icon_art;
+use crate::keyboard::{Nav, Zone};
+use crate::menu::{self, MenuState};
 use crate::panel_view::{
-    self, Check, CheckboxLook, FooterStatus, PanelData, PanelInput, PanelState,
+    self, Check, CheckboxLook, FooterStatus, PanelData, PanelInput, PanelState, Surface,
 };
 use crate::picker::{self, PICKER_WIDTH, Picker, PickerContext};
 use crate::theme::{self, Mode, Palette, Tokens, TypeToken};
 use crate::ui_state::Tab;
 use crate::widgets::{self, Button, Dropdown, Field, Segmented, State, Switch, icon};
-use crate::{demo, fonts, stderr_log};
+use crate::{demo, fonts, stderr_log, tray};
 
 const TITLE: &str = "Bubble for Todoist widget gallery";
 /// Width of a field or a dropdown in the gallery.
@@ -92,6 +96,8 @@ struct Gallery {
     /// The date pickers of the editor's lists section: plain, and for a recurring task with a time
     /// that is not one.
     pickers: [Picker; 2],
+    /// The tray icons drawn for a theme: per status, per size.
+    tray_icons: Option<(Mode, Vec<Vec<TextureHandle>>)>,
 }
 
 /// A panel preview: its lists, its footer, its state and its rows being completed.
@@ -106,6 +112,7 @@ struct PanelSample {
     keep_editor: Option<TaskId>,
     /// The failed changes list opened again once closed.
     keep_failed: bool,
+    surface: Surface,
 }
 
 impl Gallery {
@@ -136,6 +143,7 @@ impl Gallery {
                     time_invalid: true,
                 },
             ],
+            tray_icons: None,
         }
     }
 
@@ -469,6 +477,119 @@ impl Gallery {
         });
     }
 
+    fn bubble_menus(&self, ui: &mut Ui) {
+        section(ui, "Bubble menu");
+        let color = Tokens::of(ui).color.text_muted;
+        let hotkey = Some(bubble_core::DEFAULT_HOTKEY);
+        let all = MenuState {
+            hotkey,
+            show_bubble: true,
+            logs: true,
+        };
+        let samples = [
+            ("Rest", all, None),
+            ("Quick add hovered", all, Some(1)),
+            (
+                "Show bubble off, hotkey unavailable",
+                MenuState {
+                    hotkey: None,
+                    show_bubble: false,
+                    ..all
+                },
+                Some(3),
+            ),
+            (
+                "--demo: no logs folder",
+                MenuState { logs: false, ..all },
+                None,
+            ),
+        ];
+        ui.horizontal_top(|ui| {
+            for (name, state, highlight) in samples {
+                ui.vertical(|ui| {
+                    ui.label(theme::TYPE_META.rich(name, color));
+                    ui.add_space(theme::SPACE_4);
+                    let entries = menu::entries(&self.i18n, state);
+                    let size = menu::size(ui, &entries);
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    let mut highlight = highlight;
+                    ui.push_id(name, |ui| {
+                        menu::menu_ui(ui, rect, &entries, &mut highlight);
+                    });
+                });
+                ui.add_space(theme::SPACE_8);
+            }
+        });
+    }
+
+    /// The tray icon of each status at the notification area's sizes, in actual pixels, then the
+    /// 16 px one four times larger.
+    fn tray_icons(&mut self, ui: &mut Ui) {
+        const SIZES: [u32; 4] = [16, 20, 24, 32];
+        const ZOOM: f32 = 4.0;
+        section(ui, "Tray icon");
+        let statuses = [
+            ("Normal", None),
+            ("Offline", Some(StatusMark::Offline)),
+            ("Failed changes", Some(StatusMark::Failed)),
+            ("Token refused", Some(StatusMark::AuthError)),
+        ];
+        if self
+            .tray_icons
+            .as_ref()
+            .is_none_or(|(mode, _)| *mode != self.mode)
+        {
+            let textures = statuses
+                .iter()
+                .map(|(name, status)| {
+                    SIZES
+                        .iter()
+                        .map(|size| {
+                            let colors = tray::icon_colors(*status, self.mode);
+                            let pixels = icon_art::tray_icon(*size, &colors);
+                            let side = pixels.size as usize;
+                            let image =
+                                ColorImage::from_rgba_unmultiplied([side, side], &pixels.rgba);
+                            ui.ctx().load_texture(
+                                format!("tray-{name}-{size}"),
+                                image,
+                                TextureOptions::NEAREST,
+                            )
+                        })
+                        .collect()
+                })
+                .collect();
+            self.tray_icons = Some((self.mode, textures));
+        }
+        let Some((_, textures)) = &self.tray_icons else {
+            return;
+        };
+        let color = Tokens::of(ui).color.text_muted;
+        let ppp = ui.ctx().pixels_per_point();
+        Grid::new("tray-icons")
+            .spacing([theme::SPACE_8, theme::SPACE_6])
+            .show(ui, |ui| {
+                ui.label("");
+                for size in SIZES {
+                    ui.label(theme::TYPE_META.rich(format!("{size} px"), color));
+                }
+                ui.label(theme::TYPE_META.rich("16 px, ×4", color));
+                ui.end_row();
+                for ((name, _), row) in statuses.iter().zip(textures) {
+                    ui.label(theme::TYPE_META.rich(*name, color));
+                    for (size, texture) in SIZES.iter().zip(row) {
+                        let points = *size as f32 / ppp;
+                        ui.add(Image::from_texture((texture.id(), Vec2::splat(points))));
+                    }
+                    if let Some(texture) = row.first() {
+                        let points = SIZES[0] as f32 * ZOOM / ppp;
+                        ui.add(Image::from_texture((texture.id(), Vec2::splat(points))));
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+
     fn panels(&mut self, ui: &mut Ui) {
         section(ui, "Panel");
         let locale = self.i18n.locale();
@@ -493,7 +614,6 @@ impl Gallery {
             return;
         };
         let color = Tokens::of(ui).color.text_muted;
-        let size = Vec2::from(theme::PANEL_SIZE);
         let mut samples = self.panels.iter_mut().zip(data).peekable();
         while samples.peek().is_some() {
             ui.horizontal_top(|ui| {
@@ -501,8 +621,19 @@ impl Gallery {
                     ui.vertical(|ui| {
                         ui.label(theme::TYPE_META.rich(sample.name, color));
                         ui.add_space(theme::SPACE_4);
+                        let size = match sample.surface {
+                            Surface::Panel => Vec2::from(theme::PANEL_SIZE),
+                            Surface::HotkeyOverlay => Vec2::from(theme::OVERLAY_SIZE),
+                        };
                         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                        dialog::paint_window_frame(ui.painter(), rect, Tokens::of(ui));
+                        match sample.surface {
+                            Surface::Panel => {
+                                dialog::paint_window_frame(ui.painter(), rect, Tokens::of(ui));
+                            }
+                            Surface::HotkeyOverlay => {
+                                dialog::paint_overlay_frame(ui.painter(), rect, Tokens::of(ui));
+                            }
+                        }
                         let hint = panel_view::quick_add_hint(
                             &self.i18n,
                             data.as_ref()
@@ -518,6 +649,8 @@ impl Gallery {
                             offline: sample.offline,
                             completing: &sample.completing,
                             now: sample_now(),
+                            surface: sample.surface,
+                            keys: false,
                         };
                         if sample.state.editor.is_none()
                             && let Some(task) = sample.keep_editor.as_ref().and_then(|id| {
@@ -666,6 +799,8 @@ impl eframe::App for Gallery {
                     self.window_parts(ui);
                     self.icons(ui);
                     self.bubbles(ui);
+                    self.bubble_menus(ui);
+                    self.tray_icons(ui);
                     checkboxes(ui);
                     self.panels(ui);
                     self.editor_lists(ui);
@@ -955,6 +1090,7 @@ fn panel_samples() -> Vec<PanelSample> {
         completing: Vec::new(),
         keep_editor: None,
         keep_failed: false,
+        surface: Surface::Panel,
     };
     let with_draft = |mut sample: PanelSample, draft: &str| {
         sample.state.draft = draft.to_owned();
@@ -1041,6 +1177,27 @@ fn panel_samples() -> Vec<PanelSample> {
             ),
             Tab::Upcoming,
         ),
+        in_overlay(
+            sample(
+                "Hotkey overlay, the keyboard on a row",
+                sample_lists(false),
+                footer(snapshot.clone(), None),
+                Tab::Today,
+            ),
+            Nav::on_row(TaskId::new("demo-3")),
+        ),
+        in_overlay(
+            with_draft(
+                sample(
+                    "Hotkey overlay, the keyboard on the tabs, a draft",
+                    sample_lists(false),
+                    footer(snapshot.clone(), None),
+                    Tab::Upcoming,
+                ),
+                "Book the train",
+            ),
+            Nav::in_zone(Zone::Tabs),
+        ),
         sample(
             "Before the first sync",
             None,
@@ -1054,6 +1211,13 @@ fn panel_samples() -> Vec<PanelSample> {
             Tab::Today,
         ),
     ]
+}
+
+/// `sample` in the hotkey overlay, the keyboard navigation at `nav`.
+fn in_overlay(mut sample: PanelSample, nav: Nav) -> PanelSample {
+    sample.surface = Surface::HotkeyOverlay;
+    sample.state.nav = Some(nav);
+    sample
 }
 
 /// The task checkbox in its states, for each priority.

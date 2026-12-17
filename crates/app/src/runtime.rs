@@ -12,11 +12,12 @@ use tokio::runtime::Runtime;
 use tracing::{debug, error, info, warn};
 
 use crate::dialog::ErrorText;
+use crate::hotkey::Hotkey;
 use crate::logging::{self, LogGuard};
 use crate::paths::Paths;
 use crate::single_instance::{self, Instance, Listener};
 use crate::token_store::TokenStore;
-use crate::ui::{self, BubbleStart, Look, Repaint};
+use crate::ui::{self, BubbleStart, Look, Repaint, ShellStart};
 use crate::ui_state::UiState;
 
 /// How long the app waits for the engine to stop when it quits.
@@ -53,6 +54,11 @@ pub fn run() -> ExitCode {
     );
     let look = Look::from_settings(&loaded.settings);
     info!("{:?} theme, {:?} language", look.mode, look.locale);
+    // A hotkey the app cannot read stops the start, as any invalid setting (lot 8 decision).
+    let hotkey = match Hotkey::parse(&loaded.settings.hotkey) {
+        Ok(hotkey) => hotkey,
+        Err(message) => return fail(ErrorText::settings(&paths.settings_file, message), look),
+    };
     debug!("files: {paths:?}");
     if loaded.created {
         info!(
@@ -156,7 +162,13 @@ pub fn run() -> ExitCode {
         }
     };
 
-    let result = ui::run(handle, show_requests, repaint, look, bubble);
+    let shell = ShellStart {
+        hotkey,
+        settings: loaded.settings,
+        settings_file: paths.settings_file.clone(),
+        logs_dir: paths.logs_dir.clone(),
+    };
+    let result = ui::run(handle, show_requests, repaint, look, bubble, shell);
     engine_thread.wait();
     match result {
         Ok(()) => {

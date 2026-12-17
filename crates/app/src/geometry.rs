@@ -173,6 +173,68 @@ pub fn centered_origin(work_area: PhysRect, size: (i32, i32)) -> (i32, i32) {
     (left.max(work_area.left), top.max(work_area.top))
 }
 
+/// The work area's corner nearest the point: whether it is on the right, whether at the bottom.
+pub fn nearest_corner(work_area: PhysRect, x: i32, y: i32) -> (bool, bool) {
+    let (center_x, center_y) = work_area.center();
+    (x >= center_x, y >= center_y)
+}
+
+/// Where a window of `size` goes in the work area's `corner`, as `nearest_corner` gives it, `gap`
+/// from its edges and kept inside it. Returns the window's top-left corner.
+pub fn corner_origin(
+    work_area: PhysRect,
+    corner: (bool, bool),
+    size: (i32, i32),
+    gap: i32,
+) -> (i32, i32) {
+    let (right, bottom) = corner;
+    let left = if right {
+        work_area.right - gap - size.0
+    } else {
+        work_area.left + gap
+    };
+    let top = if bottom {
+        work_area.bottom - gap - size.1
+    } else {
+        work_area.top + gap
+    };
+    (
+        left.clamp(
+            work_area.left,
+            (work_area.right - size.0).max(work_area.left),
+        ),
+        top.clamp(
+            work_area.top,
+            (work_area.bottom - size.1).max(work_area.top),
+        ),
+    )
+}
+
+/// Where a menu of `size` opens at the pointer: its top-left corner at the point, flipped to the
+/// point's left or above it where it would leave the work area, and kept inside it.
+pub fn menu_origin(work_area: PhysRect, x: i32, y: i32, size: (i32, i32)) -> (i32, i32) {
+    let left = if x + size.0 > work_area.right {
+        x - size.0
+    } else {
+        x
+    };
+    let top = if y + size.1 > work_area.bottom {
+        y - size.1
+    } else {
+        y
+    };
+    (
+        left.clamp(
+            work_area.left,
+            (work_area.right - size.0).max(work_area.left),
+        ),
+        top.clamp(
+            work_area.top,
+            (work_area.bottom - size.1).max(work_area.top),
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,5 +337,37 @@ mod tests {
         assert_eq!(name(100, 500), Some("main"));
         assert_eq!(name(100, 1300), Some("left"));
         assert_eq!(name(2500, 100), Some("main"));
+    }
+
+    #[test]
+    fn a_window_opens_in_the_corner_nearest_the_pointer() {
+        assert_eq!(nearest_corner(WORK, 1900, 1070), (true, true));
+        assert_eq!(nearest_corner(WORK, 10, 10), (false, false));
+        assert_eq!(
+            corner_origin(WORK, (true, true), (380, 560), 8),
+            (1920 - 8 - 380, 1040 - 8 - 560)
+        );
+        assert_eq!(corner_origin(WORK, (false, false), (380, 560), 8), (8, 8));
+        assert_eq!(
+            corner_origin(WORK, (true, false), (3000, 560), 8),
+            (0, 8),
+            "a window wider than the work area starts at its left edge"
+        );
+    }
+
+    #[test]
+    fn a_menu_opens_at_the_pointer_and_flips_at_the_edges() {
+        let size = (200, 180);
+        assert_eq!(menu_origin(WORK, 500, 400, size), (500, 400));
+        assert_eq!(
+            menu_origin(WORK, 1850, 1000, size),
+            (1650, 820),
+            "flipped to the left of and above the pointer"
+        );
+        assert_eq!(
+            menu_origin(WORK, 100, 1035, (200, 1100)),
+            (100, 0),
+            "taller than the work area: kept at its top"
+        );
     }
 }

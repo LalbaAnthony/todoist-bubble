@@ -1,6 +1,6 @@
 //! The UI state kept in the cache's `kv` table (docs/specs.md, section 6.4): the bubble position,
-//! the panel size and the panel's last tab. Read once at startup, before the cache moves to the
-//! engine; saved through the engine.
+//! the panel and hotkey overlay sizes and the last tab of both. Read once at startup, before the
+//! cache moves to the engine; saved through the engine.
 
 use bubble_core::{Command, Store};
 use serde::{Deserialize, Serialize};
@@ -9,6 +9,7 @@ use tracing::{error, warn};
 const BUBBLE_POSITION: &str = "bubble_position";
 const PANEL_SIZE: &str = "panel_size";
 const PANEL_TAB: &str = "panel_tab";
+const OVERLAY_SIZE: &str = "overlay_size";
 
 /// Where the bubble disc sits: its monitor, by system name, and the offset of the disc's top-left
 /// corner from the top-left corner of that monitor's work area, in physical pixels.
@@ -19,7 +20,7 @@ pub struct BubblePosition {
     pub y: i32,
 }
 
-/// The panel's visible size, in points.
+/// The visible size of the panel or of the hotkey overlay, in points.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PanelSize {
     pub width: f32,
@@ -54,6 +55,7 @@ impl Tab {
 pub struct UiState {
     pub bubble: Option<BubblePosition>,
     pub panel_size: Option<PanelSize>,
+    pub overlay_size: Option<PanelSize>,
     pub tab: Tab,
 }
 
@@ -72,18 +74,22 @@ impl UiState {
             }
         };
         let bubble = value(BUBBLE_POSITION).and_then(|text| parse(BUBBLE_POSITION, &text));
-        let panel_size = value(PANEL_SIZE)
-            .and_then(|text| parse::<PanelSize>(PANEL_SIZE, &text))
-            .filter(|size| {
-                let valid = size.width.is_finite()
-                    && size.height.is_finite()
-                    && size.width > 0.0
-                    && size.height > 0.0;
-                if !valid {
-                    warn!("UI state {PANEL_SIZE:?} holds an invalid size {size:?}: ignored");
-                }
-                valid
-            });
+        let size = |key: &str| {
+            value(key)
+                .and_then(|text| parse::<PanelSize>(key, &text))
+                .filter(|size| {
+                    let valid = size.width.is_finite()
+                        && size.height.is_finite()
+                        && size.width > 0.0
+                        && size.height > 0.0;
+                    if !valid {
+                        warn!("UI state {key:?} holds an invalid size {size:?}: ignored");
+                    }
+                    valid
+                })
+        };
+        let panel_size = size(PANEL_SIZE);
+        let overlay_size = size(OVERLAY_SIZE);
         let tab = value(PANEL_TAB)
             .and_then(|text| {
                 let tab = Tab::from_key(&text);
@@ -96,6 +102,7 @@ impl UiState {
         Self {
             bubble,
             panel_size,
+            overlay_size,
             tab,
         }
     }
@@ -117,6 +124,10 @@ pub fn save_bubble(position: &BubblePosition) -> Option<Command> {
 
 pub fn save_panel_size(size: PanelSize) -> Option<Command> {
     save_json(PANEL_SIZE, &size)
+}
+
+pub fn save_overlay_size(size: PanelSize) -> Option<Command> {
+    save_json(OVERLAY_SIZE, &size)
 }
 
 pub fn save_tab(tab: Tab) -> Command {
@@ -176,9 +187,14 @@ mod tests {
             width: 412.5,
             height: 600.0,
         };
+        let overlay = PanelSize {
+            width: 600.0,
+            height: 420.0,
+        };
         let commands = [
             save_bubble(&position).expect("encodes"),
             save_panel_size(size).expect("encodes"),
+            save_overlay_size(overlay).expect("encodes"),
             save_tab(Tab::Upcoming),
         ];
         let state = read(&saved(&commands));
@@ -187,6 +203,7 @@ mod tests {
             UiState {
                 bubble: Some(position),
                 panel_size: Some(size),
+                overlay_size: Some(overlay),
                 tab: Tab::Upcoming,
             }
         );
@@ -201,6 +218,7 @@ mod tests {
                 "{\"width\": -1, \"height\": 500}".to_owned(),
             ),
             (PANEL_TAB.to_owned(), "later".to_owned()),
+            (OVERLAY_SIZE.to_owned(), "{\"width\": 500}".to_owned()),
         ]);
         assert_eq!(read(&values), UiState::default());
     }
