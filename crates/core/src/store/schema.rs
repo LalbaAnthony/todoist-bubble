@@ -3,8 +3,9 @@
 
 use rusqlite_migration::{M, Migrations};
 
-const MIGRATION_LIST: &[M<'static>] = &[M::up(
-    r#"
+const MIGRATION_LIST: &[M<'static>] = &[
+    M::up(
+        r#"
     -- One row: the token of the last read sync and when the last syncs ran.
     CREATE TABLE sync_state (
         sync_token TEXT NOT NULL,
@@ -69,7 +70,48 @@ const MIGRATION_LIST: &[M<'static>] = &[M::up(
         value TEXT NOT NULL
     ) STRICT;
     "#,
-)];
+    ),
+    M::up(
+        r#"
+    -- The queue's effect on a task (docs/specs.md, section 5.4): the typed columns of items hold
+    -- Todoist's values with the queued changes applied, raw_json Todoist's values alone. hidden:
+    -- completed locally; pending_due: a natural-language due date Todoist has not parsed yet;
+    -- pending_sync: changes Todoist has not accepted yet; overlaid: the row differs from raw_json.
+    ALTER TABLE items ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE items ADD COLUMN pending_due TEXT;
+    ALTER TABLE items ADD COLUMN pending_sync INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE items ADD COLUMN overlaid INTEGER NOT NULL DEFAULT 0;
+
+    -- Queued and failed changes, in queue order. task_id is a Todoist id, or the local id of a
+    -- quick-add Todoist has not created yet. done: accepted by Todoist, kept until the next read
+    -- sync brings its effect. maybe_applied: a quick-add whose task may exist although it failed.
+    CREATE TABLE operations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        uuid TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL CHECK (kind IN ('quick_add', 'item_update', 'item_move', 'item_close')),
+        payload TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        state TEXT NOT NULL
+            CHECK (state IN ('queued', 'in_flight', 'uncertain', 'failed', 'done')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        maybe_applied INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        sent_at TEXT,
+        updated_at TEXT NOT NULL
+    ) STRICT;
+
+    CREATE INDEX operations_task_id ON operations (task_id);
+
+    -- The Todoist id of each task added offline, kept 14 days.
+    CREATE TABLE id_map (
+        local_id TEXT PRIMARY KEY,
+        todoist_id TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    ) STRICT;
+    "#,
+    ),
+];
 
 pub(super) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRATION_LIST);
 

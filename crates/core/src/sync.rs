@@ -4,6 +4,7 @@
 use chrono::{DateTime, Utc};
 use todoist_api::{Client, ResourceType, SyncRequest, SyncToken};
 
+use crate::queue::OperationId;
 use crate::store::{ApplySummary, Store, StoreError};
 
 /// The resources the app reads.
@@ -23,6 +24,32 @@ pub enum SyncError {
     Store(#[from] StoreError),
 }
 
+/// A read about to be sent: the request, and the operations its response will settle.
+pub(crate) struct Read {
+    pub request: SyncRequest,
+    pub settled: Vec<OperationId>,
+}
+
+impl Read {
+    /// An incremental read from the stored token, or a full one before the first sync.
+    pub(crate) fn incremental(store: &Store) -> Result<Self, StoreError> {
+        let token = store.sync_token()?.unwrap_or_else(SyncToken::full);
+        Self::from(store, token)
+    }
+
+    /// A full read whatever the stored token, as after a sign-in.
+    pub(crate) fn full(store: &Store) -> Result<Self, StoreError> {
+        Self::from(store, SyncToken::full())
+    }
+
+    fn from(store: &Store, token: SyncToken) -> Result<Self, StoreError> {
+        Ok(Self {
+            request: SyncRequest::read(token, READ_RESOURCES.to_vec()),
+            settled: store.done_operations()?,
+        })
+    }
+}
+
 /// Runs a full sync the first time, an incremental sync from the stored token afterwards, and
 /// applies the response. `now` is recorded as the time of the sync.
 pub async fn read_sync(
@@ -30,8 +57,8 @@ pub async fn read_sync(
     client: &Client,
     now: DateTime<Utc>,
 ) -> Result<ApplySummary, SyncError> {
-    let token = store.sync_token()?.unwrap_or_else(SyncToken::full);
-    sync_from(store, client, token, now).await
+    let read = Read::incremental(store)?;
+    run(store, client, read, now).await
 }
 
 /// Runs a full sync whatever the stored token, as after a sign-in, and applies the response: the
@@ -41,16 +68,16 @@ pub async fn full_sync(
     client: &Client,
     now: DateTime<Utc>,
 ) -> Result<ApplySummary, SyncError> {
-    sync_from(store, client, SyncToken::full(), now).await
+    let read = Read::full(store)?;
+    run(store, client, read, now).await
 }
 
-async fn sync_from(
+async fn run(
     store: &mut Store,
     client: &Client,
-    token: SyncToken,
+    read: Read,
     now: DateTime<Utc>,
 ) -> Result<ApplySummary, SyncError> {
-    let request = SyncRequest::read(token, READ_RESOURCES.to_vec());
-    let response = client.sync(&request).await?;
-    Ok(store.apply_sync(&response, now)?)
+    let response = client.sync(&read.request).await?;
+    Ok(store.apply_sync(&response, now, &read.settled)?)
 }

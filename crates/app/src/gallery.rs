@@ -666,6 +666,8 @@ fn panel_samples() -> Vec<PanelSample> {
         last_synced_at: Utc.with_ymd_and_hms(2025, 12, 15, 14, 5, 0).single(),
         last_error: None,
         badge_count: 7,
+        queued: 0,
+        failed: 0,
     };
     vec![
         PanelSample {

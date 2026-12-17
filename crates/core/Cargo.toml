@@ -19,6 +19,8 @@ todoist-api = { path = "../todoist-api" }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 toml.workspace = true
 tracing.workspace = true
+# v4: the uuid of each queued change, generated when the change is made (docs/specs.md, section 5.4).
+uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

@@ -3,7 +3,11 @@
 
 mod apply;
 mod kv;
+mod overlay;
 mod queries;
+mod queue;
+#[cfg(test)]
+mod queue_tests;
 mod schema;
 #[cfg(test)]
 mod tests;
@@ -14,6 +18,7 @@ use chrono_tz::Tz;
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 pub use apply::ApplySummary;
+pub use queue::OTHER_ACCOUNT_ERROR;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {

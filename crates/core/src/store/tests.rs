@@ -8,9 +8,9 @@ use super::{Store, StoreError};
 use crate::tasks::TaskRow;
 
 const ME: &str = "2671355";
-const SOMEONE_ELSE: &str = "2671362";
+pub(super) const SOMEONE_ELSE: &str = "2671362";
 
-fn at(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
+pub(super) fn at(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(year, month, day, hour, minute, 0)
         .single()
         .expect("valid test instant")
@@ -21,11 +21,11 @@ fn day(year: i32, month: u32, day: u32) -> NaiveDate {
 }
 
 /// 2025-01-11 01:00 in Tokyo (UTC+9): today is 11 January for a Tokyo account.
-fn now() -> DateTime<Utc> {
+pub(super) fn now() -> DateTime<Utc> {
     at(2025, 1, 10, 16, 0)
 }
 
-fn user(timezone: &str) -> Value {
+pub(super) fn user(timezone: &str) -> Value {
     json!({
         "id": ME,
         "lang": "en",
@@ -34,7 +34,7 @@ fn user(timezone: &str) -> Value {
     })
 }
 
-fn project(id: &str, name: &str, child_order: i64) -> Value {
+pub(super) fn project(id: &str, name: &str, child_order: i64) -> Value {
     json!({
         "id": id,
         "name": name,
@@ -50,7 +50,7 @@ fn label(id: &str, name: &str) -> Value {
     json!({"id": id, "name": name, "color": "charcoal", "item_order": 0, "is_deleted": false})
 }
 
-fn task(id: &str, due: Value) -> Value {
+pub(super) fn task(id: &str, due: Value) -> Value {
     json!({
         "id": id,
         "user_id": ME,
@@ -72,13 +72,13 @@ fn task(id: &str, due: Value) -> Value {
     })
 }
 
-fn with(mut object: Value, field: &str, value: Value) -> Value {
+pub(super) fn with(mut object: Value, field: &str, value: Value) -> Value {
     object[field] = value;
     object
 }
 
 /// A full-day date, or a floating date and time.
-fn on(date: &str) -> Value {
+pub(super) fn on(date: &str) -> Value {
     json!({"date": date, "timezone": null, "string": date, "lang": "en", "is_recurring": false})
 }
 
@@ -87,11 +87,11 @@ fn fixed(date: &str, timezone: &str) -> Value {
     json!({"date": date, "timezone": timezone, "string": date, "lang": "en", "is_recurring": false})
 }
 
-fn response(json: Value) -> SyncResponse {
+pub(super) fn response(json: Value) -> SyncResponse {
     serde_json::from_value(json).expect("a valid sync response")
 }
 
-fn full_sync(projects: Vec<Value>, items: Vec<Value>) -> SyncResponse {
+pub(super) fn full_sync(projects: Vec<Value>, items: Vec<Value>) -> SyncResponse {
     response(json!({
         "sync_token": "token-1",
         "full_sync": true,
@@ -102,23 +102,25 @@ fn full_sync(projects: Vec<Value>, items: Vec<Value>) -> SyncResponse {
     }))
 }
 
-fn incremental(token: &str, mut changes: Value) -> SyncResponse {
+pub(super) fn incremental(token: &str, mut changes: Value) -> SyncResponse {
     changes["sync_token"] = json!(token);
     changes["full_sync"] = json!(false);
     response(changes)
 }
 
-fn store_with(response: &SyncResponse) -> Store {
+pub(super) fn store_with(response: &SyncResponse) -> Store {
     let mut store = Store::open_in_memory().expect("the cache opens");
-    store.apply_sync(response, now()).expect("the sync applies");
+    store
+        .apply_sync(response, now(), &[])
+        .expect("the sync applies");
     store
 }
 
-fn work() -> Vec<Value> {
+pub(super) fn work() -> Vec<Value> {
     vec![project("work", "Work", 1)]
 }
 
-fn ids(rows: &[TaskRow]) -> Vec<&str> {
+pub(super) fn ids(rows: &[TaskRow]) -> Vec<&str> {
     rows.iter().map(|row| row.id.as_str()).collect()
 }
 
@@ -399,6 +401,7 @@ fn an_incremental_sync_removes_closed_and_deleted_objects() {
                 }),
             ),
             now(),
+            &[],
         )
         .expect("applies");
 
@@ -437,7 +440,11 @@ fn a_full_sync_replaces_everything() {
         vec![task("a", on("2025-01-11")), task("b", on("2025-01-11"))],
     ));
     store
-        .apply_sync(&full_sync(work(), vec![task("b", on("2025-01-11"))]), now())
+        .apply_sync(
+            &full_sync(work(), vec![task("b", on("2025-01-11"))]),
+            now(),
+            &[],
+        )
         .expect("applies");
 
     assert_eq!(ids(&store.today(now()).expect("reads").today), ["b"]);
@@ -458,6 +465,7 @@ fn a_new_account_timezone_moves_tasks_to_their_new_day() {
         .apply_sync(
             &incremental("token-2", json!({"user": user("Europe/Paris")})),
             now(),
+            &[],
         )
         .expect("applies");
 
@@ -477,7 +485,7 @@ fn sync_state_records_the_token_and_the_last_sync() {
     assert_eq!(store.last_synced_at().expect("reads"), None);
 
     store
-        .apply_sync(&full_sync(work(), Vec::new()), at(2025, 1, 10, 8, 0))
+        .apply_sync(&full_sync(work(), Vec::new()), at(2025, 1, 10, 8, 0), &[])
         .expect("applies");
     assert_eq!(
         store.sync_token().expect("reads"),
@@ -489,7 +497,11 @@ fn sync_state_records_the_token_and_the_last_sync() {
     );
 
     store
-        .apply_sync(&incremental("token-2", json!({})), at(2025, 1, 10, 8, 1))
+        .apply_sync(
+            &incremental("token-2", json!({})),
+            at(2025, 1, 10, 8, 1),
+            &[],
+        )
         .expect("applies");
     assert_eq!(
         store.sync_token().expect("reads"),
@@ -512,7 +524,7 @@ fn tasks_before_any_user_are_refused_and_nothing_is_saved() {
     }));
 
     let error = store
-        .apply_sync(&without_user, now())
+        .apply_sync(&without_user, now(), &[])
         .expect_err("no timezone to compute the day");
 
     assert!(matches!(error, StoreError::MissingUser), "{error:?}");
@@ -580,7 +592,7 @@ fn a_cache_file_uses_wal_and_keeps_its_data() {
             .expect("reads the journal mode");
         assert_eq!(mode, "wal");
         store
-            .apply_sync(&full_sync(work(), Vec::new()), now())
+            .apply_sync(&full_sync(work(), Vec::new()), now(), &[])
             .expect("applies");
     }
     let reopened = Store::open(&path).expect("the cache file opens again");

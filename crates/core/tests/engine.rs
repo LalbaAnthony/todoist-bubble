@@ -6,13 +6,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bubble_core::{
-    Auth, Command, Engine, EngineConfig, EngineHandle, Event, Lists, SignInFailure, Snapshot,
-    Store, TokenVault,
+    Auth, Change, Command, Engine, EngineConfig, EngineHandle, Event, Lists, OTHER_ACCOUNT_ERROR,
+    SignInFailure, Snapshot, Store, TokenVault,
 };
-use serde_json::{Value, json};
-use todoist_api::{ApiToken, ClientConfig, Url};
+use chrono::{SecondsFormat, Utc};
+use serde_json::{Map, Value, json};
+use todoist_api::{ApiToken, ClientConfig, SyncResponse, TaskId, Url};
 use wiremock::matchers::{body_string_contains, header, method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 const INTERVAL: Duration = Duration::from_millis(150);
 /// Longer than any test: the only syncs are the first one and those the test asks for.
@@ -20,6 +21,9 @@ const LONG_INTERVAL: Duration = Duration::from_secs(600);
 const WAIT: Duration = Duration::from_secs(5);
 /// How long a test waits to see that nothing more happens.
 const QUIET: Duration = Duration::from_millis(300);
+/// The replay backoff, short for tests: 100, 200, 400, then 400 ms.
+const BACKOFF_FIRST: Duration = Duration::from_millis(100);
+const BACKOFF_MAX: Duration = Duration::from_millis(400);
 
 /// Records the tokens it stores, or refuses them.
 #[derive(Default)]
@@ -54,6 +58,8 @@ fn config(base: &str, sync_interval: Duration) -> EngineConfig {
             ..ClientConfig::default()
         },
         sync_interval,
+        backoff_first: BACKOFF_FIRST,
+        backoff_max: BACKOFF_MAX,
     }
 }
 
@@ -69,6 +75,15 @@ fn start_with(
     vault: TestVault,
     sync_interval: Duration,
 ) -> Running {
+    start_configured(store, token, vault, config(base, sync_interval))
+}
+
+fn start_configured(
+    store: Store,
+    token: Option<&str>,
+    vault: TestVault,
+    config: EngineConfig,
+) -> Running {
     let vault = Arc::new(vault);
     let notifications = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&notifications);
@@ -76,7 +91,7 @@ fn start_with(
     let (engine, handle) = Engine::new(
         store,
         token.as_ref(),
-        config(base, sync_interval),
+        config,
         Arc::clone(&vault) as Arc<dyn TokenVault>,
         Arc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
@@ -106,23 +121,28 @@ fn full_sync_body() -> Value {
             "is_archived": false, "is_deleted": false, "inbox_project": true
         }],
         "labels": [],
-        "items": [{
-            "id": "a",
-            "project_id": "inbox",
-            "parent_id": null,
-            "content": "Overdue for ever",
-            "description": "",
-            "priority": 1,
-            "due": {"date": "2020-01-01", "timezone": null, "string": "1 Jan 2020", "lang": "en", "is_recurring": false},
-            "labels": [],
-            "child_order": 1,
-            "day_order": -1,
-            "checked": false,
-            "is_deleted": false,
-            "responsible_uid": null,
-            "added_by_uid": "1",
-            "added_at": "2019-12-01T08:00:00Z"
-        }]
+        "items": [task_body("a", "Overdue for ever", "2019-12-01T08:00:00Z")]
+    })
+}
+
+/// An overdue task of the user, in the inbox.
+fn task_body(id: &str, content: &str, added_at: &str) -> Value {
+    json!({
+        "id": id,
+        "project_id": "inbox",
+        "parent_id": null,
+        "content": content,
+        "description": "",
+        "priority": 1,
+        "due": {"date": "2020-01-01", "timezone": null, "string": "1 Jan 2020", "lang": "en", "is_recurring": false},
+        "labels": [],
+        "child_order": 1,
+        "day_order": -1,
+        "checked": false,
+        "is_deleted": false,
+        "responsible_uid": null,
+        "added_by_uid": "1",
+        "added_at": added_at
     })
 }
 
@@ -554,4 +574,401 @@ async fn ui_state_is_saved_in_the_cache() {
             eprintln!("cannot remove {file}: {err}");
         }
     }
+}
+
+/// The requests of changes a [`Changes`] responder answered: when each came, and its commands.
+type Calls = Arc<Mutex<Vec<(std::time::Instant, Vec<Value>)>>>;
+
+/// Answers requests of changes: accepts each change, refuses those of the task `refused`, or
+/// answers every request with the HTTP status `fail_with`.
+struct Changes {
+    refused: Option<&'static str>,
+    fail_with: Option<u16>,
+    calls: Calls,
+}
+
+impl Respond for Changes {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let commands = commands_of(request);
+        let statuses: Map<String, Value> = commands
+            .iter()
+            .map(|command| {
+                let uuid = command["uuid"].as_str().expect("a command uuid").to_owned();
+                let refused = self.refused.is_some_and(|id| command["args"]["id"] == id);
+                let status = if refused {
+                    json!({"error": "Task not found", "error_code": 478, "error_tag": "NOT_FOUND", "http_code": 404})
+                } else {
+                    json!("ok")
+                };
+                (uuid, status)
+            })
+            .collect();
+        self.calls
+            .lock()
+            .expect("the calls lock")
+            .push((std::time::Instant::now(), commands));
+        match self.fail_with {
+            Some(status) => ResponseTemplate::new(status),
+            None => ResponseTemplate::new(200).set_body_json(
+                json!({"sync_token": "token-changes", "full_sync": false, "sync_status": statuses}),
+            ),
+        }
+    }
+}
+
+/// The commands of a sync request, decoded from its form body.
+fn commands_of(request: &Request) -> Vec<Value> {
+    let body = String::from_utf8(request.body.clone()).expect("a text body");
+    let form = Url::parse(&format!("http://form/?{body}")).expect("a form body");
+    let (_, commands) = form
+        .query_pairs()
+        .find(|(name, _)| name == "commands")
+        .expect("commands in the body");
+    serde_json::from_str(&commands).expect("commands as JSON")
+}
+
+async fn mount_changes(
+    server: &MockServer,
+    refused: Option<&'static str>,
+    fail_with: Option<u16>,
+) -> Calls {
+    let calls = Calls::default();
+    Mock::given(method("POST"))
+        .and(path("/api/v1/sync"))
+        .and(body_string_contains("commands="))
+        .respond_with(Changes {
+            refused,
+            fail_with,
+            calls: Arc::clone(&calls),
+        })
+        .mount(server)
+        .await;
+    calls
+}
+
+/// The read after the changes, which finds `items`.
+async fn mount_read(server: &MockServer, items: Vec<Value>) {
+    Mock::given(method("POST"))
+        .and(path("/api/v1/sync"))
+        .and(body_string_contains("sync_token=token-"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(
+                json!({"sync_token": "token-2", "full_sync": false, "items": items}),
+            ),
+        )
+        .mount(server)
+        .await;
+}
+
+/// Todoist's quick-add, which creates the task `b`.
+fn quick_add_mock(response: ResponseTemplate) -> Mock {
+    Mock::given(method("POST"))
+        .and(path("/api/v1/tasks/quick"))
+        .respond_with(response)
+}
+
+fn created(content: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(task_body("b", content, &now_text()))
+}
+
+async fn quick_adds(server: &MockServer) -> Vec<Value> {
+    server
+        .received_requests()
+        .await
+        .expect("wiremock records requests")
+        .iter()
+        .filter(|request| request.url.path() == "/api/v1/tasks/quick")
+        .map(|request| serde_json::from_slice(&request.body).expect("a JSON body"))
+        .collect()
+}
+
+fn calls_of(calls: &Calls) -> Vec<(std::time::Instant, Vec<Value>)> {
+    calls.lock().expect("the calls lock").clone()
+}
+
+async fn wait_for_calls(calls: &Calls, count: usize) {
+    tokio::time::timeout(WAIT, async {
+        while calls_of(calls).len() < count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the changes are sent in time");
+}
+
+async fn lists_where(running: &Running, mut test: impl FnMut(&Lists) -> bool) -> Arc<Lists> {
+    loop {
+        let lists = next_lists(running).await;
+        if test(&lists) {
+            return lists;
+        }
+    }
+}
+
+fn now_text() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn close(id: &str) -> Command {
+    Command::Close(TaskId::new(id))
+}
+
+/// A cache synced with the account of [`full_sync_body`].
+fn synced_store() -> Store {
+    let mut store = Store::open_in_memory().expect("the cache opens");
+    let response: SyncResponse =
+        serde_json::from_value(full_sync_body()).expect("a valid sync response");
+    store
+        .apply_sync(&response, Utc::now(), &[])
+        .expect("the sync applies");
+    store
+}
+
+/// Signed in, the first sync done, and no other sync than those the test causes.
+async fn start_synced(server: &MockServer, config: EngineConfig) -> Running {
+    mount_full_sync(server, "stored").await;
+    let store = Store::open_in_memory().expect("the cache opens");
+    let mut running = start_configured(store, Some("stored"), TestVault::default(), config);
+    wait_for_snapshot(&mut running, |s| s.last_synced_at.is_some()).await;
+    running
+}
+
+#[tokio::test]
+async fn a_change_is_sent_at_once_then_read_back() {
+    let server = MockServer::start().await;
+    let calls = mount_changes(&server, None, None).await;
+    let mut completed = task_body("a", "Overdue for ever", "2019-12-01T08:00:00Z");
+    completed["checked"] = json!(true);
+    mount_read(&server, vec![completed]).await;
+    let mut running = start_synced(&server, config(&server.uri(), LONG_INTERVAL)).await;
+
+    send(&running, close("a"));
+    wait_for_requests(&server, 3).await;
+    let snapshot = wait_for_snapshot(&mut running, |s| !s.syncing && s.queued == 0).await;
+    assert_eq!((snapshot.failed, snapshot.badge_count), (0, 0));
+
+    let sent = calls_of(&calls);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1.len(), 1);
+    assert_eq!(sent[0].1[0]["type"], "item_close");
+    assert_eq!(sent[0].1[0]["args"]["id"], "a");
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(
+        sync_requests(&server).await,
+        3,
+        "one read follows the changes"
+    );
+}
+
+#[tokio::test]
+async fn a_quick_add_is_pending_until_todoist_creates_the_task() {
+    let server = MockServer::start().await;
+    quick_add_mock(created("Buy milk")).mount(&server).await;
+    mount_read(&server, Vec::new()).await;
+    let mut running = start_synced(&server, config(&server.uri(), LONG_INTERVAL)).await;
+    send(&running, Command::WatchLists(true));
+    next_lists(&running).await;
+
+    send(&running, Command::QuickAdd("Buy milk tomorrow".to_owned()));
+    let pending = next_lists(&running).await;
+    let texts: Vec<&str> = pending
+        .pending
+        .iter()
+        .map(|task| task.text.as_str())
+        .collect();
+    assert_eq!(texts, ["Buy milk tomorrow"]);
+
+    let added = lists_where(&running, |lists| lists.pending.is_empty()).await;
+    let overdue: Vec<&str> = added
+        .today
+        .overdue
+        .iter()
+        .map(|row| row.content.as_str())
+        .collect();
+    assert_eq!(overdue, ["Overdue for ever", "Buy milk"]);
+    let snapshot = wait_for_snapshot(&mut running, |s| s.badge_count == 2).await;
+    assert_eq!((snapshot.queued, snapshot.failed), (0, 0));
+    assert_eq!(
+        quick_adds(&server).await,
+        [json!({"text": "Buy milk tomorrow"})]
+    );
+}
+
+#[tokio::test]
+async fn a_quick_add_without_an_answer_is_not_sent_again_when_todoist_created_it() {
+    let server = MockServer::start().await;
+    // The first quick-add creates the task, but its answer comes too late.
+    quick_add_mock(created("Buy milk").set_delay(Duration::from_secs(2)))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    quick_add_mock(created("Buy milk")).mount(&server).await;
+    mount_read(&server, vec![task_body("b", "Buy milk", &now_text())]).await;
+    let mut config = config(&server.uri(), LONG_INTERVAL);
+    config.client.timeout = Duration::from_millis(500);
+    let mut running = start_synced(&server, config).await;
+
+    send(&running, Command::QuickAdd("Buy milk today".to_owned()));
+    wait_for_requests(&server, 3).await;
+    let snapshot = wait_for_snapshot(&mut running, |s| s.queued == 0).await;
+    assert_eq!((snapshot.failed, snapshot.badge_count), (0, 2));
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(quick_adds(&server).await.len(), 1, "not sent again");
+}
+
+#[tokio::test]
+async fn a_refused_change_can_be_retried_then_discarded() {
+    let server = MockServer::start().await;
+    let calls = mount_changes(&server, Some("missing"), None).await;
+    mount_read(&server, Vec::new()).await;
+    let mut running = start_synced(&server, config(&server.uri(), LONG_INTERVAL)).await;
+    send(&running, Command::WatchLists(true));
+    next_lists(&running).await;
+
+    send(&running, close("missing"));
+    let lists = lists_where(&running, |lists| !lists.failed.is_empty()).await;
+    let failed = &lists.failed[0];
+    assert_eq!(failed.task_id.as_str(), "missing");
+    assert_eq!(failed.error.as_deref(), Some("NOT_FOUND: Task not found"));
+    let snapshot = wait_for_snapshot(&mut running, |s| s.failed == 1).await;
+    assert_eq!(snapshot.queued, 0);
+
+    send(&running, Command::Retry(failed.id));
+    wait_for_calls(&calls, 2).await;
+    wait_for_snapshot(&mut running, |s| s.failed == 1 && s.queued == 0).await;
+
+    send(&running, Command::Discard(failed.id));
+    let snapshot = wait_for_snapshot(&mut running, |s| s.failed == 0).await;
+    assert_eq!((snapshot.queued, snapshot.badge_count), (0, 1));
+    lists_where(&running, |lists| lists.failed.is_empty()).await;
+}
+
+#[tokio::test]
+async fn a_revoked_token_pauses_the_queue() {
+    let server = MockServer::start().await;
+    mount_changes(&server, None, Some(401)).await;
+    let mut running = start_synced(&server, config(&server.uri(), LONG_INTERVAL)).await;
+
+    send(&running, close("a"));
+    assert_eq!(next_event(&running).await, Event::AuthenticationLost);
+    let snapshot = wait_for_snapshot(&mut running, |s| s.auth == Auth::Refused).await;
+    assert_eq!((snapshot.queued, snapshot.failed), (1, 0));
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(sync_requests(&server).await, 2, "the queue is paused");
+}
+
+#[tokio::test]
+async fn transient_failures_are_retried_with_a_growing_delay() {
+    let server = MockServer::start().await;
+    let calls = mount_changes(&server, None, Some(503)).await;
+    let running = start_synced(&server, config(&server.uri(), LONG_INTERVAL)).await;
+
+    send(&running, close("a"));
+    wait_for_calls(&calls, 4).await;
+    let times: Vec<std::time::Instant> = calls_of(&calls).iter().map(|(at, _)| *at).collect();
+    let gaps: Vec<Duration> = times.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(gaps[0] >= BACKOFF_FIRST, "{gaps:?}");
+    assert!(gaps[1] >= BACKOFF_FIRST * 2, "{gaps:?}");
+    assert!(gaps[2] >= BACKOFF_MAX, "{gaps:?}");
+    let snapshot = running.handle.snapshots.borrow().clone();
+    assert_eq!(
+        (snapshot.queued, snapshot.failed, snapshot.badge_count),
+        (1, 0, 0)
+    );
+    assert!(!snapshot.offline, "an HTTP error is not offline");
+}
+
+#[tokio::test]
+async fn sync_now_sends_waiting_changes_at_once() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/sync"))
+        .and(body_string_contains("commands="))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let calls = mount_changes(&server, None, None).await;
+    mount_read(&server, Vec::new()).await;
+    let mut config = config(&server.uri(), LONG_INTERVAL);
+    config.backoff_first = Duration::from_secs(600);
+    config.backoff_max = Duration::from_secs(600);
+    let mut running = start_synced(&server, config).await;
+
+    send(&running, close("a"));
+    wait_for_requests(&server, 2).await;
+    tokio::time::sleep(QUIET).await;
+    assert!(calls_of(&calls).is_empty(), "the next attempt waits");
+
+    send(&running, Command::SyncNow);
+    wait_for_calls(&calls, 1).await;
+    let snapshot = wait_for_snapshot(&mut running, |s| s.queued == 0).await;
+    assert_eq!(snapshot.failed, 0);
+}
+
+#[tokio::test]
+async fn the_queue_is_sent_in_batches_of_100() {
+    let server = MockServer::start().await;
+    let calls = mount_changes(&server, None, None).await;
+    mount_read(&server, Vec::new()).await;
+    let mut store = synced_store();
+    for index in 0..101 {
+        store
+            .enqueue(Change::Close(TaskId::new(format!("t{index}"))), Utc::now())
+            .expect("the change is queued");
+    }
+
+    let mut running = start_with(
+        store,
+        &server.uri(),
+        Some("stored"),
+        TestVault::default(),
+        LONG_INTERVAL,
+    );
+    assert_eq!(running.handle.snapshots.borrow().queued, 101);
+    wait_for_requests(&server, 3).await;
+    wait_for_snapshot(&mut running, |s| s.queued == 0 && !s.syncing).await;
+    let sizes: Vec<usize> = calls_of(&calls)
+        .iter()
+        .map(|(_, commands)| commands.len())
+        .collect();
+    assert_eq!(sizes, [100, 1]);
+}
+
+#[tokio::test]
+async fn another_account_moves_the_queue_to_the_failed_list() {
+    let server = MockServer::start().await;
+    let mut other = full_sync_body();
+    other["user"]["id"] = json!("2");
+    Mock::given(method("POST"))
+        .and(path("/api/v1/sync"))
+        .and(header("authorization", "Bearer other"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(other))
+        .mount(&server)
+        .await;
+    let mut store = synced_store();
+    store
+        .enqueue(Change::Close(TaskId::new("a")), Utc::now())
+        .expect("the change is queued");
+
+    let mut running = start_with(
+        store,
+        &server.uri(),
+        None,
+        TestVault::default(),
+        LONG_INTERVAL,
+    );
+    send(&running, Command::SignIn(ApiToken::new("other")));
+    assert_eq!(next_event(&running).await, Event::SignedIn);
+    let snapshot = wait_for_snapshot(&mut running, |s| s.auth == Auth::SignedIn).await;
+    assert_eq!(
+        (snapshot.queued, snapshot.failed, snapshot.badge_count),
+        (0, 1, 1)
+    );
+
+    send(&running, Command::SendLists);
+    let lists = next_lists(&running).await;
+    assert_eq!(lists.failed[0].error.as_deref(), Some(OTHER_ACCOUNT_ERROR));
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(sync_requests(&server).await, 1, "nothing is sent");
 }

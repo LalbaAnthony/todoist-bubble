@@ -102,7 +102,8 @@ impl Store {
             .collect())
     }
 
-    /// Both tabs at `now`, with the day and the timezone they follow.
+    /// Both tabs at `now`, with the day and the timezone they follow, the tasks not parsed yet
+    /// and the failed changes.
     pub fn lists(&self, now: DateTime<Utc>) -> Result<Lists, StoreError> {
         let timezone = self.user()?.map_or(Tz::UTC, |user| user.timezone);
         Ok(Lists {
@@ -110,11 +111,13 @@ impl Store {
             timezone,
             today: self.today(now)?,
             upcoming: self.upcoming(now)?,
+            pending: self.pending_tasks()?,
+            failed: self.failed_changes()?,
         })
     }
 
     /// The bubble badge at `now`: open tasks due today or overdue, assigned to the user or to
-    /// nobody.
+    /// nobody, and not completed locally.
     pub fn badge_count(&self, now: DateTime<Utc>) -> Result<u32, StoreError> {
         let Some(user) = self.user()? else {
             return Ok(0);
@@ -122,7 +125,7 @@ impl Store {
         let today = local_day(now, user.timezone);
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM items
-             WHERE due_day IS NOT NULL AND due_day <= ?1
+             WHERE due_day IS NOT NULL AND due_day <= ?1 AND hidden = 0
                AND (responsible_uid IS NULL OR responsible_uid = '' OR responsible_uid = ?2)",
             params![today.to_string(), user.id.as_str()],
             |row| row.get(0),
@@ -140,7 +143,7 @@ fn add_days(day: NaiveDate, count: u32) -> Result<NaiveDate, StoreError> {
         .ok_or_else(|| StoreError::Corrupt(format!("{day} plus {count} days is out of range")))
 }
 
-fn read_user(conn: &Connection) -> Result<Option<User>, StoreError> {
+pub(super) fn read_user(conn: &Connection) -> Result<Option<User>, StoreError> {
     let row: Option<(String, String, String, String)> = conn
         .query_row(
             "SELECT id, timezone, lang, inbox_project_id FROM user",
@@ -185,10 +188,12 @@ struct TaskColumns {
     due_is_recurring: Option<bool>,
     due_day: Option<String>,
     day_order: i64,
+    pending_sync: bool,
+    pending_due: Option<String>,
 }
 
-/// The tasks the lists show, due from `from` (or any earlier day) to `to`: open, with a due
-/// date, assigned to the user or to nobody.
+/// The tasks the lists show, due from `from` (or any earlier day) to `to`: open, not completed
+/// locally, with a due date, assigned to the user or to nobody.
 fn visible_tasks(
     conn: &Connection,
     user: &User,
@@ -198,11 +203,12 @@ fn visible_tasks(
     let mut statement = conn.prepare_cached(
         "SELECT i.id, i.content, i.description, i.priority, i.project_id, p.name, i.labels,
                 i.parent_id, parent.content, i.responsible_uid, i.due_date, i.due_timezone,
-                i.due_string, i.due_lang, i.due_is_recurring, i.due_day, i.day_order
+                i.due_string, i.due_lang, i.due_is_recurring, i.due_day, i.day_order,
+                i.pending_sync, i.pending_due
          FROM items AS i
          LEFT JOIN projects AS p ON p.id = i.project_id
          LEFT JOIN items AS parent ON parent.id = i.parent_id
-         WHERE i.due_day IS NOT NULL
+         WHERE i.due_day IS NOT NULL AND i.hidden = 0
            AND (?1 IS NULL OR i.due_day >= ?1)
            AND i.due_day <= ?2
            AND (i.responsible_uid IS NULL OR i.responsible_uid = '' OR i.responsible_uid = ?3)",
@@ -233,6 +239,8 @@ fn visible_tasks(
                     due_is_recurring: row.get(14)?,
                     due_day: row.get(15)?,
                     day_order: row.get(16)?,
+                    pending_sync: row.get(17)?,
+                    pending_due: row.get(18)?,
                 })
             },
         )?
@@ -285,6 +293,8 @@ fn visible_task(columns: TaskColumns, timezone: Tz) -> Result<VisibleTask, Store
             parent_id: columns.parent_id.map(TaskId::new),
             parent_content: columns.parent_content,
             responsible_uid: columns.responsible_uid.map(UserId::new),
+            pending_sync: columns.pending_sync,
+            pending_due: columns.pending_due,
         },
         day,
         day_order: columns.day_order,

@@ -78,6 +78,8 @@ impl Demo {
                 last_synced_at: Some(now),
                 last_error: None,
                 badge_count: u32::try_from(badge_count).unwrap_or(u32::MAX),
+                queued: 0,
+                failed: 0,
             },
             sync_ends_at: None,
         }
@@ -98,6 +100,14 @@ impl Demo {
                     debug!("demo: UI state {key:?} = {value} kept in memory only");
                 }
                 Command::SignIn(_) => {}
+                change @ (Command::QuickAdd(_)
+                | Command::Update { .. }
+                | Command::Move { .. }
+                | Command::Close(_)
+                | Command::Retry(_)
+                | Command::Discard(_)) => {
+                    debug!("demo: {change:?} ignored, the demo keeps no queue");
+                }
             }
         }
     }
@@ -259,6 +269,8 @@ pub fn sample_lists(today: NaiveDate, timezone: Tz) -> Lists {
                     .collect(),
             })
             .collect(),
+        pending: Vec::new(),
+        failed: Vec::new(),
     }
 }
 
@@ -292,6 +304,8 @@ fn sample(
         parent_id: None,
         parent_content: None,
         responsible_uid: None,
+        pending_sync: false,
+        pending_due: None,
     }
 }
 

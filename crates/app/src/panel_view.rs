@@ -856,6 +856,8 @@ mod tests {
             parent_id: None,
             parent_content: None,
             responsible_uid: None,
+            pending_sync: false,
+            pending_due: None,
         }
     }
 
@@ -865,6 +867,8 @@ mod tests {
             timezone: chrono_tz::Europe::Paris,
             today,
             upcoming,
+            pending: Vec::new(),
+            failed: Vec::new(),
         })
     }
 
@@ -889,6 +893,8 @@ mod tests {
             last_synced_at: Some(Utc.with_ymd_and_hms(2025, 12, 15, 13, 32, 0).unwrap()),
             last_error: None,
             badge_count: 0,
+            queued: 0,
+            failed: 0,
         }
     }
 

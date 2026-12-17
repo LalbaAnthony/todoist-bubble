@@ -6,8 +6,9 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 use todoist_api::{DueDate, Item, Label, Project, SyncResponse, User, WithRaw};
 
-use super::{Store, StoreError, in_transaction, read_timezone};
+use super::{Store, StoreError, in_transaction, overlay, read_timezone};
 use crate::day::due_day;
+use crate::queue::OperationId;
 
 /// What a sync changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -27,12 +28,26 @@ impl Store {
     /// projects and deleted labels are removed; archived projects are kept for their names.
     /// Only the response to a read may be applied: the sync token of a request without
     /// `sync_token` would skip the changes made since the last read.
+    ///
+    /// `settled` are the operations Todoist had accepted when the read started: the response
+    /// holds their effect, so they leave the queue. The changes still queued are applied again
+    /// over the fresh data.
     pub fn apply_sync(
         &mut self,
         response: &SyncResponse,
         synced_at: DateTime<Utc>,
+        settled: &[OperationId],
     ) -> Result<ApplySummary, StoreError> {
-        in_transaction(&mut self.conn, |tx| apply(tx, response, synced_at))
+        in_transaction(&mut self.conn, |tx| {
+            let summary = apply(tx, response, synced_at)?;
+            let mut delete =
+                tx.prepare_cached("DELETE FROM operations WHERE id = ?1 AND state = 'done'")?;
+            for id in settled {
+                delete.execute([id.get()])?;
+            }
+            overlay::rebuild(tx)?;
+            Ok(summary)
+        })
     }
 }
 
@@ -144,7 +159,12 @@ fn save_label(tx: &Transaction<'_>, label: &WithRaw<Label>) -> Result<(), StoreE
     Ok(())
 }
 
-fn save_item(tx: &Transaction<'_>, item: &WithRaw<Item>, timezone: Tz) -> Result<(), StoreError> {
+/// Writes a task as Todoist sent it; the queue's effect on it is cleared.
+pub(super) fn save_item(
+    tx: &Transaction<'_>,
+    item: &WithRaw<Item>,
+    timezone: Tz,
+) -> Result<(), StoreError> {
     let value = &item.value;
     let labels = serde_json::to_string(&value.labels)
         .map_err(|err| StoreError::Corrupt(format!("cannot encode labels: {err}")))?;

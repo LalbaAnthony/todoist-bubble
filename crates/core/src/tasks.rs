@@ -4,6 +4,8 @@ use chrono::{NaiveDate, NaiveTime};
 use chrono_tz::Tz;
 use todoist_api::{DueDate, Priority, ProjectId, TaskId, UserId};
 
+use crate::queue::{FailedChange, PendingTask};
+
 /// The Upcoming tab covers the days from tomorrow to this many days ahead.
 pub const UPCOMING_DAYS: u32 = 7;
 
@@ -23,6 +25,10 @@ pub struct TaskRow {
     /// The parent's title, for the `↳ parent` hint; `None` when the parent is not in the cache.
     pub parent_content: Option<String>,
     pub responsible_uid: Option<UserId>,
+    /// A change of the task waits for Todoist.
+    pub pending_sync: bool,
+    /// A natural-language due date Todoist has not parsed yet; `due` is still the previous one.
+    pub pending_due: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,4 +68,8 @@ pub struct Lists {
     pub timezone: Tz,
     pub today: TodayView,
     pub upcoming: Vec<UpcomingDay>,
+    /// Quick-adds Todoist has not created yet, oldest first.
+    pub pending: Vec<PendingTask>,
+    /// Changes Todoist refused for good, and those waiting behind them, in queue order.
+    pub failed: Vec<FailedChange>,
 }
