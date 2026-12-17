@@ -152,14 +152,14 @@ Done when: the panel matches the mockups with real data, on Windows and Linux.
 
 Goal: every write goes through a queue that survives being offline.
 
-- [ ] `operations` and `id_map` tables.
-- [ ] Enqueueing quick-add, partial update, move and close.
-- [ ] Optimistic update of the cache, reapplied after each sync.
-- [ ] Replay: queue order, batches of up to 100 commands, quick-add flushing the batch, local ids replaced by real ids.
-- [ ] Error classes, backoff from 5 s to 5 min, pause on authentication errors.
-- [ ] Quick-add duplicate guard (`uncertain` state, sync check before resending).
-- [ ] Failed changes: dependent operations, Retry and Discard.
-- [ ] Tests for each of the above.
+- [x] `operations` and `id_map` tables.
+- [x] Enqueueing quick-add, partial update, move and close.
+- [x] Optimistic update of the cache, reapplied after each sync.
+- [x] Replay: queue order, batches of up to 100 commands, quick-add flushing the batch, local ids replaced by real ids.
+- [x] Error classes, backoff from 5 s to 5 min, pause on authentication errors.
+- [x] Quick-add duplicate guard (`uncertain` state, sync check before resending).
+- [x] Failed changes: dependent operations, Retry and Discard.
+- [x] Tests for each of the above.
 
 Done when: the tests pass in Docker and CI.
 
