@@ -1,33 +1,73 @@
-//! The panel's content (docs/specs.md, sections 4.3, 4.5 and 4.12; docs/design.md, Components):
-//! the tabs, the lists and the footer, drawn in the visible frame of the panel window. Lot 5 is
-//! read-only: the quick-add input, the checkbox action, the row hover and the settings button come
-//! with their lots.
+//! The panel's content (docs/specs.md, sections 4.3 and 4.5 to 4.12; docs/design.md,
+//! Components): the quick-add input, the tabs, the lists with the Pending section and the
+//! checkboxes, and the footer, drawn in the visible frame of the panel window. The row editor, the
+//! row hover, the failed changes entry and the settings button come with their lots.
 
+use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bubble_core::{Auth, Lists, Snapshot, TaskRow};
-use chrono::{DateTime, Days, NaiveDate};
+use bubble_core::{Auth, Lists, PendingTask, Snapshot, TaskRow};
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use chrono_tz::Tz;
 use eframe::egui::{
-    Align, Color32, CursorIcon, FontId, Galley, Layout, Painter, Pos2, Rect, ScrollArea, Sense,
-    Stroke, Ui, UiBuilder, Vec2, text::LayoutJob, text::TextWrapping,
+    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Galley, Key, Layout, Painter,
+    Pos2, Rect, Response, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, TextFormat,
+    Ui, UiBuilder, Vec2, WidgetInfo, text::LayoutJob, text::TextWrapping,
 };
-use todoist_api::Priority;
+use fluent_bundle::FluentArgs;
+use todoist_api::{Priority, TaskId};
 
+use crate::completion::RowPhase;
 use crate::format;
 use crate::i18n::{I18n, Msg};
 use crate::theme::{
-    BORDER_WIDTH, CHECKBOX_RING_WIDTH, CHECKBOX_SIZE, EMPTY_STATE_PADDING_Y, FOOTER_HEIGHT,
-    ICON_SIZE_FOOTER, ICON_SIZE_META, ICON_SIZE_META_SMALL, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
-    SPACE_5, SPACE_6, SPACE_7, SPACE_9, TAB_BAR_HEIGHT, TAB_UNDERLINE, TYPE_CONTROL, TYPE_META,
-    TYPE_SECTION, TYPE_TASK, Tokens,
+    BORDER_WIDTH, CHECK_MARK_SIZE, CHECK_MARK_WIDTH, CHECKBOX_DASH, CHECKBOX_DASH_GAP,
+    CHECKBOX_RING_WIDTH, CHECKBOX_SIZE, EMPTY_STATE_PADDING_Y, FIELD_PADDING_X, FOCUS_RING_WIDTH,
+    FOOTER_HEIGHT, ICON_SIZE, ICON_SIZE_FOOTER, ICON_SIZE_META, ICON_SIZE_META_SMALL,
+    QUICK_ADD_HEIGHT, RADIUS_CONTROL, RADIUS_ROUND, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5,
+    SPACE_6, SPACE_7, SPACE_9, TAB_BAR_HEIGHT, TAB_UNDERLINE, TYPE_CONTROL, TYPE_META,
+    TYPE_QUICK_ADD, TYPE_SECTION, TYPE_TASK, Tokens,
 };
 use crate::ui_state::Tab;
 use crate::widgets::{self, Button, icon};
 
 /// A sync shorter than this does not show in the footer.
 pub const SYNCING_SHOWN_AFTER: Duration = Duration::from_secs(1);
+/// A change or a quick-add waiting for Todoist shows as waiting once it has waited this long, so
+/// that a quick answer does not flicker (lot 7a decision).
+pub const WAITING_SHOWN_AFTER: Duration = Duration::from_secs(1);
+/// The panel's quick-add block: its padding around the input.
+const QUICK_ADD_BLOCK_HEIGHT: f32 = SPACE_6 + QUICK_ADD_HEIGHT + SPACE_4;
+
+/// Whether something made at `since` has waited long enough at `now` to show as waiting.
+pub fn shows_as_waiting(since: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    (now - since)
+        .to_std()
+        .is_ok_and(|waited| waited >= WAITING_SHOWN_AFTER)
+}
+
+/// The quick-add placeholder: an example in the language of the Todoist account, which parses
+/// it, after a prefix in the UI language; the prefix alone for a language without an example
+/// (lot 7a decision).
+pub fn quick_add_hint(i18n: &I18n, account_language: Option<&str>) -> String {
+    match account_language.and_then(quick_add_example) {
+        Some(example) => i18n.text_with(Msg::QuickAddHintExample, &[("example", example)]),
+        None => i18n.text(Msg::QuickAddHint),
+    }
+}
+
+/// A quick-add text in a Todoist account language, such as `en` or `pt_BR`.
+fn quick_add_example(language: &str) -> Option<&'static str> {
+    let base = language.split(['-', '_']).next().unwrap_or_default();
+    if base.eq_ignore_ascii_case("en") {
+        Some("Call the bank tomorrow 10am #Personal p2")
+    } else if base.eq_ignore_ascii_case("fr") {
+        Some("Appeler la banque demain 10h #Perso p2")
+    } else {
+        None
+    }
+}
 
 /// What the footer says (docs/specs.md, section 4.12).
 #[derive(Clone, Debug, PartialEq)]
@@ -35,7 +75,8 @@ pub enum FooterStatus {
     /// The last sync, in the account timezone.
     Synced(DateTime<Tz>),
     Syncing,
-    Offline,
+    /// With the number of changes waiting for Todoist.
+    Offline(u32),
     AuthError,
     NotSynced,
 }
@@ -53,7 +94,7 @@ pub fn footer_status(
         return FooterStatus::Syncing;
     }
     if snapshot.offline {
-        return FooterStatus::Offline;
+        return FooterStatus::Offline(snapshot.queued);
     }
     match snapshot.last_synced_at {
         Some(at) => FooterStatus::Synced(at.with_timezone(&timezone)),
@@ -99,6 +140,7 @@ pub struct DateLabel {
 /// One task row, ready to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowView {
+    pub id: TaskId,
     pub title: String,
     pub priority: Priority,
     pub date: Option<DateLabel>,
@@ -106,6 +148,8 @@ pub struct RowView {
     pub labels: Vec<String>,
     pub parent: Option<String>,
     pub project: Option<String>,
+    /// When the oldest change of the task waiting for Todoist was made.
+    pub pending_since: Option<DateTime<Utc>>,
 }
 
 impl RowView {
@@ -142,6 +186,7 @@ impl RowView {
             }),
         });
         Self {
+            id: task.id.clone(),
             title: task.content.clone(),
             priority: task.priority,
             date,
@@ -149,6 +194,7 @@ impl RowView {
             labels: task.labels.clone(),
             parent: task.parent_content.clone(),
             project: task.project_name.clone(),
+            pending_since: task.pending_since,
         }
     }
 }
@@ -256,6 +302,14 @@ impl PanelData {
             Tab::Upcoming => self.upcoming_count,
         }
     }
+
+    /// The quick-adds of the Pending section at `now`: those that have waited long enough.
+    pub fn pending(&self, now: DateTime<Utc>) -> impl Iterator<Item = &PendingTask> {
+        self.lists
+            .pending
+            .iter()
+            .filter(move |task| shows_as_waiting(task.added_at, now))
+    }
 }
 
 /// What the meta line shows when it is too narrow: the project stays whole, the parent hint is
@@ -330,24 +384,51 @@ fn fit_meta(available: f32, widths: &MetaWidths<'_>, gap: f32) -> MetaFit {
     }
 }
 
+/// What the panel shows this frame, besides the tab and the quick-add draft it changes.
+pub struct PanelInput<'a> {
+    pub data: Option<&'a PanelData>,
+    pub footer: &'a FooterStatus,
+    pub i18n: &'a I18n,
+    pub scroll_to_top: bool,
+    /// Gives the quick-add input the keyboard focus, as when the panel opens.
+    pub focus_quick_add: bool,
+    /// The quick-add placeholder, from `quick_add_hint`.
+    pub quick_add_hint: &'a str,
+    pub offline: bool,
+    /// The rows being completed.
+    pub completing: &'a [(TaskId, RowPhase)],
+    /// The moment the waiting marks and the Pending section are checked against.
+    pub now: DateTime<Utc>,
+}
+
 /// What the user did in the panel this frame.
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct PanelOutput {
     pub tab_changed: bool,
+    /// The quick-add text the user entered with `Enter`.
+    pub added: Option<String>,
+    /// The tasks whose checkbox the user clicked.
+    pub completed: Vec<TaskId>,
 }
 
 /// Draws the content inside `visible`, the panel's frame, already painted.
 pub fn show(
     ui: &mut Ui,
     visible: Rect,
-    data: Option<&PanelData>,
+    input: &PanelInput<'_>,
     tab: &mut Tab,
-    footer: &FooterStatus,
-    i18n: &I18n,
-    scroll_to_top: bool,
+    draft: &mut String,
 ) -> PanelOutput {
+    let i18n = input.i18n;
     let mut output = PanelOutput::default();
-    let tabs = Rect::from_min_size(visible.min, Vec2::new(visible.width(), TAB_BAR_HEIGHT));
+    let quick_add = Rect::from_min_size(
+        visible.min,
+        Vec2::new(visible.width(), QUICK_ADD_BLOCK_HEIGHT),
+    );
+    let tabs = Rect::from_min_size(
+        Pos2::new(visible.left(), quick_add.bottom()),
+        Vec2::new(visible.width(), TAB_BAR_HEIGHT),
+    );
     let footer_rect = Rect::from_min_max(
         Pos2::new(visible.left(), visible.bottom() - FOOTER_HEIGHT),
         visible.max,
@@ -357,10 +438,18 @@ pub fn show(
         Pos2::new(visible.right(), footer_rect.top()),
     );
 
-    if tab_bar(ui, tabs, data, tab, i18n) {
+    output.added = quick_add_ui(
+        ui,
+        quick_add,
+        draft,
+        input.quick_add_hint,
+        &i18n.text(Msg::QuickAddLabel),
+        input.focus_quick_add,
+    );
+    if tab_bar(ui, tabs, input.data, tab, i18n) {
         output.tab_changed = true;
     }
-    paint_footer(ui, footer_rect, footer, i18n);
+    paint_footer(ui, footer_rect, input.footer, i18n);
 
     let shown = *tab;
     ui.scope_builder(
@@ -371,24 +460,167 @@ pub fn show(
             let mut area = ScrollArea::vertical()
                 .id_salt(("panel-list", shown))
                 .auto_shrink(false);
-            if scroll_to_top || output.tab_changed {
+            if input.scroll_to_top || output.tab_changed {
                 area = area.vertical_scroll_offset(0.0);
             }
             area.show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                let Some(data) = data else {
+                let Some(data) = input.data else {
                     return;
                 };
+                if shown == Tab::Today {
+                    pending_section_ui(ui, data, input, &mut output.completed);
+                }
                 for block in data.blocks(shown) {
-                    if block_ui(ui, block, i18n) {
-                        *tab = Tab::Upcoming;
-                        output.tab_changed = true;
+                    match block_ui(ui, block, input) {
+                        Some(BlockAction::OpenUpcoming) => {
+                            *tab = Tab::Upcoming;
+                            output.tab_changed = true;
+                        }
+                        Some(BlockAction::Complete(id)) => output.completed.push(id),
+                        None => {}
                     }
                 }
             });
         },
     );
     output
+}
+
+/// The quick-add input in its block; returns the text entered with `Enter`, when it is not blank.
+fn quick_add_ui(
+    ui: &mut Ui,
+    block: Rect,
+    draft: &mut String,
+    hint: &str,
+    label: &str,
+    focus: bool,
+) -> Option<String> {
+    let tokens = Tokens::of(ui);
+    let color = &tokens.color;
+    let field = Rect::from_min_max(
+        block.min + Vec2::splat(SPACE_6),
+        Pos2::new(
+            block.right() - SPACE_6,
+            block.top() + SPACE_6 + QUICK_ADD_HEIGHT,
+        ),
+    );
+    let background = ui.painter().add(Shape::Noop);
+    let icon_center = Pos2::new(
+        field.left() + FIELD_PADDING_X + ICON_SIZE / 2.0,
+        field.center().y,
+    );
+    let text_rect = Rect::from_min_max(
+        Pos2::new(icon_center.x + ICON_SIZE / 2.0 + SPACE_4, field.top()),
+        Pos2::new(field.right() - FIELD_PADDING_X, field.bottom()),
+    );
+    let edit = TextEdit::singleline(draft)
+        .id(ui.make_persistent_id("quick-add"))
+        .font(TYPE_QUICK_ADD.font_id())
+        .text_color(color.text)
+        .hint_text(TYPE_QUICK_ADD.rich(hint, color.text_muted))
+        .frame(Frame::NONE)
+        .align(Align2::LEFT_CENTER)
+        .desired_width(text_rect.width())
+        .min_size(text_rect.size());
+    let response = ui.put(text_rect, edit);
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_label(label));
+    if focus {
+        response.request_focus();
+    }
+    let mut added = None;
+    if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+        if draft.trim().is_empty() {
+            response.request_focus();
+        } else {
+            added = Some(draft.clone());
+        }
+    }
+
+    let painter = ui.painter();
+    painter.set(
+        background,
+        Shape::rect_filled(
+            field,
+            CornerRadius::same(RADIUS_CONTROL),
+            color.surface_sunken,
+        ),
+    );
+    widgets::paint_icon(
+        painter,
+        icon_center,
+        icon::PLUS,
+        ICON_SIZE,
+        color.text_muted,
+    );
+    let border = if response.has_focus() {
+        Stroke::new(FOCUS_RING_WIDTH, color.accent)
+    } else {
+        Stroke::new(BORDER_WIDTH, color.hairline)
+    };
+    painter.rect_stroke(
+        field,
+        CornerRadius::same(RADIUS_CONTROL),
+        border,
+        StrokeKind::Inside,
+    );
+    added
+}
+
+/// The quick-adds Todoist has not created yet, at the top of the Today tab.
+fn pending_section_ui(
+    ui: &mut Ui,
+    data: &PanelData,
+    input: &PanelInput<'_>,
+    completed: &mut Vec<TaskId>,
+) {
+    let i18n = input.i18n;
+    let tasks: Vec<(&PendingTask, Option<RowPhase>)> = data
+        .pending(input.now)
+        .map(|task| (task, phase_of(input.completing, &task.id)))
+        .filter(|(_, phase)| *phase != Some(RowPhase::Gone))
+        .collect();
+    if tasks.is_empty() {
+        return;
+    }
+    let subtitle = i18n.text(if input.offline {
+        Msg::PendingOffline
+    } else {
+        Msg::PendingOnline
+    });
+    header_ui(ui, &i18n.text(Msg::SectionPending), Some(&subtitle));
+    let not_parsed = i18n.text(Msg::PendingNotParsed);
+    for (task, phase) in tasks {
+        let look = RowLook {
+            id: &task.id,
+            title: &task.text,
+            muted_title: true,
+            priority: Priority::P4,
+            dashed: true,
+        };
+        let clicked = task_row_ui(ui, &look, phase, i18n, |painter, rect, tokens| {
+            let muted = tokens.color.text_muted;
+            MetaItem {
+                glyph: icon::ARROWS_CLOCKWISE,
+                icon_size: ICON_SIZE_META,
+                gap: SPACE_2,
+                text: Some(painter.layout_no_wrap(not_parsed.clone(), TYPE_META.font_id(), muted)),
+                color: muted,
+            }
+            .paint(painter, rect.left(), rect.center().y);
+        });
+        if clicked {
+            completed.push(task.id.clone());
+        }
+    }
+}
+
+fn phase_of(completing: &[(TaskId, RowPhase)], id: &TaskId) -> Option<RowPhase> {
+    completing
+        .iter()
+        .find(|(completing, _)| completing == id)
+        .map(|(_, phase)| *phase)
 }
 
 /// Returns whether the user picked another tab.
@@ -482,11 +714,20 @@ fn paint_footer(ui: &Ui, rect: Rect, status: &FooterStatus, i18n: &I18n) {
             color.text_muted,
             i18n.text(Msg::FooterSyncing),
         ),
-        FooterStatus::Offline => (
+        FooterStatus::Offline(0) => (
             icon::CLOUD_SLASH,
             color.text_muted,
             i18n.text(Msg::FooterOffline),
         ),
+        FooterStatus::Offline(queued) => {
+            let mut args = FluentArgs::new();
+            args.set("count", *queued);
+            (
+                icon::CLOUD_SLASH,
+                color.text_muted,
+                i18n.text_args(Msg::FooterOfflineQueued, &args),
+            )
+        }
         FooterStatus::AuthError => (
             icon::WARNING,
             color.status_failed,
@@ -511,12 +752,18 @@ fn paint_footer(ui: &Ui, rect: Rect, status: &FooterStatus, i18n: &I18n) {
     painter.galley(pos, galley, color.text_muted);
 }
 
-/// Draws one block; returns whether its button was clicked.
-fn block_ui(ui: &mut Ui, block: &Block, i18n: &I18n) -> bool {
+/// What the user did on a block.
+enum BlockAction {
+    OpenUpcoming,
+    Complete(TaskId),
+}
+
+fn block_ui(ui: &mut Ui, block: &Block, input: &PanelInput<'_>) -> Option<BlockAction> {
+    let i18n = input.i18n;
     match block {
         Block::Header { name, date } => {
             header_ui(ui, name, date.as_deref());
-            false
+            None
         }
         Block::NothingDue => {
             let size = Vec2::new(ui.available_width(), TYPE_META.line_height + SPACE_5);
@@ -530,12 +777,27 @@ fn block_ui(ui: &mut Ui, block: &Block, i18n: &I18n) -> bool {
             let top = rect.top() + (TYPE_META.line_height - galley.size().y) / 2.0;
             ui.painter()
                 .galley(Pos2::new(rect.left() + SPACE_7, top), galley, color);
-            false
+            None
         }
-        Block::AllClear => all_clear_ui(ui, i18n),
+        Block::AllClear => all_clear_ui(ui, i18n).then_some(BlockAction::OpenUpcoming),
         Block::Row(row) => {
-            row_ui(ui, row);
-            false
+            let phase = phase_of(input.completing, &row.id);
+            let waiting = (phase.is_none()
+                && row
+                    .pending_since
+                    .is_some_and(|since| shows_as_waiting(since, input.now)))
+            .then(|| i18n.text(Msg::RowWaiting));
+            let look = RowLook {
+                id: &row.id,
+                title: &row.title,
+                muted_title: false,
+                priority: row.priority,
+                dashed: false,
+            };
+            task_row_ui(ui, &look, phase, i18n, |painter, rect, tokens| {
+                paint_meta(painter, rect, row, waiting.as_deref(), tokens);
+            })
+            .then(|| BlockAction::Complete(row.id.clone()))
         }
     }
 }
@@ -615,62 +877,219 @@ fn row_height() -> f32 {
     2.0 * SPACE_4 + TYPE_TASK.line_height + SPACE_1 + TYPE_META.line_height
 }
 
-fn row_ui(ui: &mut Ui, row: &RowView) {
+/// What a task row or a pending task row shows, its meta line aside.
+struct RowLook<'a> {
+    id: &'a TaskId,
+    title: &'a str,
+    muted_title: bool,
+    priority: Priority,
+    /// The ring of a task Todoist has not parsed yet.
+    dashed: bool,
+}
+
+/// Draws a row, its meta line drawn by `meta` in the given rect; returns whether its checkbox
+/// was clicked. A completing row is struck through and takes no click.
+fn task_row_ui(
+    ui: &mut Ui,
+    look: &RowLook<'_>,
+    phase: Option<RowPhase>,
+    i18n: &I18n,
+    meta: impl FnOnce(&Painter, Rect, &Tokens),
+) -> bool {
+    let share = match phase {
+        Some(RowPhase::Gone) => return false,
+        Some(RowPhase::Collapsing(share)) => share,
+        Some(RowPhase::Struck) | None => 1.0,
+    };
+    let full = row_height();
     let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), row_height()),
+        Vec2::new(ui.available_width(), full * share),
         Sense::hover(),
     );
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let tokens = Tokens::of(ui);
-    let color = &tokens.color;
-    let painter = ui.painter();
-    let inner = Rect::from_min_max(
+    let inner = Rect::from_min_size(
         rect.min + Vec2::new(SPACE_7, SPACE_4),
-        rect.max - Vec2::new(SPACE_7, SPACE_4),
+        Vec2::new(
+            (rect.width() - 2.0 * SPACE_7).max(0.0),
+            full - 2.0 * SPACE_4,
+        ),
     );
-
-    let ring = priority_color(row.priority, tokens);
     let center = Pos2::new(
         inner.left() + CHECKBOX_SIZE / 2.0,
         inner.top() + TYPE_TASK.line_height / 2.0,
     );
-    if row.priority != Priority::P4 {
-        painter.circle_filled(
-            center,
-            CHECKBOX_SIZE / 2.0,
-            ring.gamma_multiply(tokens.checkbox_fill_opacity),
+    let completing = phase.is_some();
+    let response: Option<Response> = (!completing).then(|| {
+        let target = Rect::from_center_size(center, Vec2::splat(CHECKBOX_SIZE + 2.0 * SPACE_2));
+        let response = ui.interact(
+            target,
+            ui.make_persistent_id(("complete", look.id.as_str())),
+            Sense::click(),
+        );
+        let label = i18n.text_with(Msg::RowComplete, &[("title", look.title)]);
+        response
+            .widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), false, &label));
+        response
+    });
+    let clicked = response.as_ref().is_some_and(Response::clicked);
+    if !ui.is_rect_visible(rect) {
+        return clicked;
+    }
+    let hovered = response.as_ref().is_some_and(Response::hovered);
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let tokens = Tokens::of(ui);
+    let color = &tokens.color;
+    let painter = ui.painter_at(rect);
+    let check = if completing {
+        Check::Done
+    } else if hovered {
+        Check::Preview
+    } else {
+        Check::None
+    };
+    paint_checkbox(
+        &painter,
+        center,
+        &CheckboxLook {
+            priority: look.priority,
+            dashed: look.dashed,
+            check,
+        },
+        tokens,
+    );
+    if response.as_ref().is_some_and(Response::has_focus) {
+        widgets::paint_focus_ring(
+            &painter,
+            Rect::from_center_size(center, Vec2::splat(CHECKBOX_SIZE)),
+            RADIUS_ROUND,
+            tokens,
         );
     }
-    painter.circle_stroke(
-        center,
-        (CHECKBOX_SIZE - CHECKBOX_RING_WIDTH) / 2.0,
-        Stroke::new(CHECKBOX_RING_WIDTH, ring),
-    );
 
     let text_left = inner.left() + CHECKBOX_SIZE + SPACE_5;
     let text_width = (inner.right() - text_left).max(0.0);
-    let title = truncated(
-        painter,
-        &row.title,
-        TYPE_TASK.font_id(),
-        color.text,
-        text_width,
-    );
+    let title_color = if look.muted_title || completing {
+        color.text_muted
+    } else {
+        color.text
+    };
+    let title = title_galley(&painter, look.title, title_color, text_width, completing);
     let title_top = inner.top() + (TYPE_TASK.line_height - title.size().y) / 2.0;
-    painter.galley(Pos2::new(text_left, title_top), title, color.text);
+    painter.galley(Pos2::new(text_left, title_top), title, title_color);
 
-    let meta = Rect::from_min_size(
+    let meta_rect = Rect::from_min_size(
         Pos2::new(text_left, inner.top() + TYPE_TASK.line_height + SPACE_1),
         Vec2::new(text_width, TYPE_META.line_height),
     );
-    paint_meta(painter, meta, row, tokens);
+    meta(&painter, meta_rect, tokens);
 
     painter.hline(
         rect.x_range(),
         rect.bottom() - BORDER_WIDTH / 2.0,
         Stroke::new(BORDER_WIDTH, color.hairline),
+    );
+    clicked
+}
+
+/// The title on one line, cut with an ellipsis, struck through while the task completes.
+fn title_galley(
+    painter: &Painter,
+    title: &str,
+    color: Color32,
+    max_width: f32,
+    struck: bool,
+) -> Arc<Galley> {
+    let mut job = LayoutJob::default();
+    job.append(
+        title,
+        0.0,
+        TextFormat {
+            font_id: TYPE_TASK.font_id(),
+            color,
+            strikethrough: if struck {
+                Stroke::new(BORDER_WIDTH, color)
+            } else {
+                Stroke::NONE
+            },
+            ..TextFormat::default()
+        },
+    );
+    job.wrap = TextWrapping::truncate_at_width(max_width.max(0.0));
+    painter.layout_job(job)
+}
+
+/// What a checkbox shows inside its ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check {
+    None,
+    /// A thin check in the priority color, under the pointer.
+    Preview,
+    /// The ring filled with the priority color and a `surface` check: the task completes.
+    Done,
+}
+
+pub struct CheckboxLook {
+    pub priority: Priority,
+    /// The ring of a task Todoist has not parsed yet.
+    pub dashed: bool,
+    pub check: Check,
+}
+
+/// A task checkbox centered on `center` (docs/design.md, Components).
+pub fn paint_checkbox(painter: &Painter, center: Pos2, look: &CheckboxLook, tokens: &Tokens) {
+    let color = priority_color(look.priority, tokens);
+    let radius = CHECKBOX_SIZE / 2.0;
+    if look.check == Check::Done {
+        painter.circle_filled(center, radius, color);
+        paint_check_mark(
+            painter,
+            center,
+            Stroke::new(CHECK_MARK_WIDTH, tokens.color.surface),
+        );
+        return;
+    }
+    if look.priority != Priority::P4 {
+        painter.circle_filled(
+            center,
+            radius,
+            color.gamma_multiply(tokens.checkbox_fill_opacity),
+        );
+    }
+    let ring_radius = (CHECKBOX_SIZE - CHECKBOX_RING_WIDTH) / 2.0;
+    let ring = Stroke::new(CHECKBOX_RING_WIDTH, color);
+    if look.dashed {
+        let segments = 48;
+        let points: Vec<Pos2> = (0..=segments)
+            .map(|index| {
+                let angle = TAU * index as f32 / segments as f32;
+                center + ring_radius * Vec2::angled(angle)
+            })
+            .collect();
+        painter.extend(Shape::dashed_line(
+            &points,
+            ring,
+            CHECKBOX_DASH,
+            CHECKBOX_DASH_GAP,
+        ));
+    } else {
+        painter.circle_stroke(center, ring_radius, ring);
+    }
+    if look.check == Check::Preview {
+        paint_check_mark(painter, center, Stroke::new(CHECKBOX_RING_WIDTH, color));
+    }
+}
+
+/// A check `CHECK_MARK_SIZE` wide, centered on `center`.
+fn paint_check_mark(painter: &Painter, center: Pos2, stroke: Stroke) {
+    let half = CHECK_MARK_SIZE / 2.0;
+    painter.line(
+        vec![
+            center + Vec2::new(-half, 0.0),
+            center + Vec2::new(-0.3 * half, 0.7 * half),
+            center + Vec2::new(half, -0.7 * half),
+        ],
+        stroke,
     );
 }
 
@@ -706,7 +1125,14 @@ impl MetaItem {
     }
 }
 
-fn paint_meta(painter: &Painter, rect: Rect, row: &RowView, tokens: &Tokens) {
+/// The row's meta line; `waiting` is the pending-sync mark's text, after the date.
+fn paint_meta(
+    painter: &Painter,
+    rect: Rect,
+    row: &RowView,
+    waiting: Option<&str>,
+    tokens: &Tokens,
+) {
     let muted = tokens.color.text_muted;
     let font = TYPE_META.font_id();
     let text =
@@ -737,6 +1163,15 @@ fn paint_meta(painter: &Painter, rect: Rect, row: &RowView, tokens: &Tokens) {
             gap: 0.0,
             text: None,
             color: date_color.unwrap_or(muted),
+        });
+    }
+    if let Some(waiting) = waiting {
+        fixed.push(MetaItem {
+            glyph: icon::ARROWS_CLOCKWISE,
+            icon_size: ICON_SIZE_META,
+            gap: SPACE_2,
+            text: Some(text(waiting, muted)),
+            color: muted,
         });
     }
     let labels: Vec<MetaItem> = row
@@ -866,7 +1301,7 @@ mod tests {
         Arc::new(Lists {
             day: day(2025, 12, 15),
             timezone: chrono_tz::Europe::Paris,
-            language: None,
+            language: Some("en".to_owned()),
             today,
             upcoming,
             pending: Vec::new(),
@@ -1054,7 +1489,19 @@ mod tests {
             offline: true,
             ..snapshot()
         };
-        assert_eq!(footer_status(&offline, None, paris), FooterStatus::Offline);
+        assert_eq!(
+            footer_status(&offline, None, paris),
+            FooterStatus::Offline(0)
+        );
+        let queued = Snapshot {
+            offline: true,
+            queued: 3,
+            ..snapshot()
+        };
+        assert_eq!(
+            footer_status(&queued, None, paris),
+            FooterStatus::Offline(3)
+        );
         let refused = Snapshot {
             auth: Auth::Refused,
             offline: true,
@@ -1069,6 +1516,73 @@ mod tests {
             ..snapshot()
         };
         assert_eq!(footer_status(&never, None, paris), FooterStatus::NotSynced);
+    }
+
+    #[test]
+    fn the_offline_footer_counts_the_queued_changes() {
+        let count = |i18n: &I18n, queued: u32| {
+            let mut args = FluentArgs::new();
+            args.set("count", queued);
+            i18n.text_args(Msg::FooterOfflineQueued, &args)
+        };
+        let english = I18n::new(Locale::English);
+        assert_eq!(count(&english, 1), "Offline, 1 change queued");
+        assert_eq!(count(&english, 3), "Offline, 3 changes queued");
+        let french = I18n::new(Locale::French);
+        assert_eq!(count(&french, 1), "Hors ligne, 1 modification en attente");
+        assert_eq!(
+            count(&french, 12),
+            "Hors ligne, 12 modifications en attente"
+        );
+    }
+
+    #[test]
+    fn the_quick_add_hint_shows_an_example_in_the_account_language() {
+        let english = I18n::new(Locale::English);
+        let french = I18n::new(Locale::French);
+        assert_eq!(
+            quick_add_hint(&english, Some("en")),
+            "Add a task: Call the bank tomorrow 10am #Personal p2"
+        );
+        assert_eq!(
+            quick_add_hint(&english, Some("fr")),
+            "Add a task: Appeler la banque demain 10h #Perso p2",
+            "the example follows the account, the prefix the UI"
+        );
+        assert_eq!(
+            quick_add_hint(&french, Some("en")),
+            "Ajouter une t\u{e2}che\u{a0}: Call the bank tomorrow 10am #Personal p2"
+        );
+        assert_eq!(quick_add_hint(&english, Some("de")), "Add a task");
+        assert_eq!(quick_add_hint(&french, None), "Ajouter une t\u{e2}che");
+    }
+
+    #[test]
+    fn waiting_shows_after_one_second() {
+        let now = Utc.with_ymd_and_hms(2025, 12, 15, 14, 0, 0).unwrap();
+        let ago = |millis| now - chrono::TimeDelta::milliseconds(millis);
+        assert!(!shows_as_waiting(ago(999), now));
+        assert!(shows_as_waiting(ago(1_000), now));
+        assert!(!shows_as_waiting(ago(-500), now), "a clock that went back");
+
+        let english = I18n::new(Locale::English);
+        let mut with_pending = (*lists(TodayView::default(), week(Vec::new()))).clone();
+        with_pending.pending = vec![
+            PendingTask {
+                id: TaskId::new("local-1"),
+                text: "Buy milk".to_owned(),
+                added_at: ago(5_000),
+            },
+            PendingTask {
+                id: TaskId::new("local-2"),
+                text: "Call mum".to_owned(),
+                added_at: ago(300),
+            },
+        ];
+        let data = PanelData::new(Arc::new(with_pending), &english);
+        let shown: Vec<&str> = data.pending(now).map(|task| task.text.as_str()).collect();
+        assert_eq!(shown, ["Buy milk"]);
+        assert_eq!(data.count(Tab::Today), 0, "pending tasks are not counted");
     }
 
     #[test]

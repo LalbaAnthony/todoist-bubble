@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bubble_core::{BubbleSize, Command, Lists, Snapshot};
+use chrono::Utc;
 use eframe::egui::{
     self, Area, CursorIcon, Id, LayerId, Order, Pos2, Rect, ResizeDirection, Sense, Ui, Vec2,
     ViewportBuilder, ViewportCommand, ViewportId, emath::TSTransform,
@@ -14,10 +15,11 @@ use eframe::egui::{
 use tracing::{debug, info, warn};
 
 use crate::bubble::{self, BubbleLook, StatusMark};
+use crate::completion::Completions;
 use crate::dialog;
 use crate::geometry::{self, PhysRect};
 use crate::i18n::I18n;
-use crate::panel_view::{self, PanelData};
+use crate::panel_view::{self, PanelData, PanelInput};
 use crate::platform::{GlobalPointer, Platform};
 use crate::theme::{
     BUBBLE_MARGIN, MOTION_CLOSE, MOTION_OPEN, MOTION_OPEN_SCALE, PANEL_GAP, PANEL_MIN_SIZE,
@@ -106,6 +108,9 @@ pub struct Overlay {
     panel_requested: bool,
     data: Option<PanelData>,
     syncing_since: Option<Instant>,
+    /// The quick-add text not entered yet, kept for the next opening.
+    draft: String,
+    completions: Completions,
 }
 
 impl Overlay {
@@ -142,6 +147,8 @@ impl Overlay {
             panel_requested: false,
             data: None,
             syncing_since: None,
+            draft: String::new(),
+            completions: Completions::new(animations),
         }
     }
 
@@ -150,8 +157,11 @@ impl Overlay {
         self.panel_requested = true;
     }
 
+    /// Shows the engine's lists, once the rows being completed are gone.
     pub fn set_lists(&mut self, lists: Arc<Lists>) {
-        self.data = Some(PanelData::new(lists, &self.i18n));
+        if let Some(lists) = self.completions.lists_came(lists, Instant::now()) {
+            self.data = Some(PanelData::new(lists, &self.i18n));
+        }
     }
 
     /// The commands for the engine since the last call.
@@ -162,6 +172,9 @@ impl Overlay {
     /// One frame of the bubble, and of the panel while it is open.
     pub fn ui(&mut self, ui: &mut Ui, snapshot: &Snapshot) {
         let ctx = ui.ctx().clone();
+        if let Some(lists) = self.completions.release(Instant::now()) {
+            self.data = Some(PanelData::new(lists, &self.i18n));
+        }
         self.syncing_since = if snapshot.syncing {
             Some(self.syncing_since.unwrap_or_else(Instant::now))
         } else {
@@ -662,7 +675,14 @@ impl Overlay {
             self.syncing_since.map(|since| since.elapsed()),
             timezone,
         );
-        let mut tab_changed = false;
+        let quick_add_hint = panel_view::quick_add_hint(
+            &self.i18n,
+            self.data
+                .as_ref()
+                .and_then(|data| data.lists.language.as_deref()),
+        );
+        let completing = self.completions.phases(now);
+        let mut output = panel_view::PanelOutput::default();
         Area::new(layer.id)
             .order(Order::Middle)
             .fixed_pos(visible.min)
@@ -673,22 +693,37 @@ impl Overlay {
                 ui.multiply_opacity(motion.opacity);
                 let tokens = Tokens::of(ui);
                 dialog::paint_window_frame(ui.painter(), visible, tokens);
-                let output = panel_view::show(
-                    ui,
-                    visible,
-                    self.data.as_ref(),
-                    &mut self.tab,
-                    &footer,
-                    &self.i18n,
-                    first_frame,
-                );
-                tab_changed = output.tab_changed;
+                let input = PanelInput {
+                    data: self.data.as_ref(),
+                    footer: &footer,
+                    i18n: &self.i18n,
+                    scroll_to_top: first_frame,
+                    focus_quick_add: first_frame,
+                    quick_add_hint: &quick_add_hint,
+                    offline: snapshot.offline,
+                    completing: &completing,
+                    now: Utc::now(),
+                };
+                output = panel_view::show(ui, visible, &input, &mut self.tab, &mut self.draft);
                 if closing_since.is_none() {
                     resize_handles(ui, visible);
                 }
             });
-        if tab_changed {
+        if output.tab_changed {
             self.commands.push(ui_state::save_tab(self.tab));
+        }
+        for id in output.completed {
+            debug!("task {id} completed in the panel");
+            self.completions.start(id.clone(), now);
+            self.commands.push(Command::Close(id));
+        }
+        if let Some(text) = output.added
+            && closing_since.is_none()
+        {
+            info!("task added by quick-add");
+            self.commands.push(Command::QuickAdd(text));
+            self.draft.clear();
+            self.close_panel("quick-add");
         }
         if motion.moving {
             ctx.request_repaint();

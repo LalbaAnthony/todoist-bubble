@@ -10,6 +10,7 @@
 
 mod app;
 mod bubble;
+mod completion;
 mod demo;
 mod dialog;
 mod fonts;

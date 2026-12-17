@@ -32,12 +32,28 @@ error-settings-text = Corrigez ou supprimez { $path }, puis relancez Bubble for 
 error-start-heading = Bubble for Todoist ne peut pas démarrer
 error-engine-stopped = Le moteur de synchronisation s'est arrêté.
 
-## Panneau (docs/specs.md, sections 4.3, 4.5 et 4.12)
+## Panneau (docs/specs.md, sections 4.3, 4.5, 4.6, 4.7 et 4.12)
 
+# Le nom du champ d'ajout rapide pour les lecteurs d'écran.
+quick-add-label = Ajout rapide
+# L'indication du champ d'ajout rapide quand la langue du compte Todoist n'a pas d'exemple.
+quick-add-hint = Ajouter une tâche
+# $example : un texte d'ajout rapide dans la langue du compte Todoist, que Todoist analyse.
+quick-add-hint-example = Ajouter une tâche : { $example }
 tab-today = Aujourd'hui
 tab-upcoming = À venir
 section-overdue = En retard
 section-today = Aujourd'hui
+section-pending = En attente
+# Sous-titre de la section En attente, hors ligne.
+pending-offline = Envoyées à Todoist au retour du réseau
+# Sous-titre de la section En attente, en ligne.
+pending-online = En attente de Todoist
+pending-not-parsed = Pas encore analysée
+# La marque d'une ligne dont une modification attend Todoist.
+row-waiting = En attente de synchro
+# $title : le titre de la tâche. Le nom de la case à cocher pour les lecteurs d'écran.
+row-complete = Terminer « { $title } »
 day-yesterday = Hier
 day-tomorrow = Demain
 list-nothing-due = Rien de prévu
@@ -47,6 +63,11 @@ list-see-upcoming = Voir les tâches à venir
 footer-synced = Synchronisé à { $time }
 footer-syncing = Synchronisation…
 footer-offline = Hors ligne
+# $count : le nombre de modifications qui attendent Todoist, 1 ou plus.
+footer-offline-queued = { $count ->
+    [one] Hors ligne, 1 modification en attente
+   *[other] Hors ligne, { $count } modifications en attente
+}
 footer-auth-error = Erreur d'authentification
 footer-not-synced = Pas encore synchronisé
 

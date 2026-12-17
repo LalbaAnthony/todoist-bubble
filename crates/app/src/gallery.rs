@@ -7,22 +7,26 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bubble_core::{Auth, BubbleSize, Lists, LogLevel, SignInFailure, Snapshot, TodayView};
-use chrono::{TimeZone, Utc};
+use bubble_core::{
+    Auth, BubbleSize, Change, Lists, LogLevel, SignInFailure, Snapshot, TaskFields, TodayView,
+};
+use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use eframe::egui::{
     Align, Color32, CornerRadius, Frame, Grid, Layout, Margin, Pos2, Rect, ScrollArea, Sense,
     Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder,
 };
+use todoist_api::{Priority, TaskId};
+use tracing::error;
 
 use crate::bubble::{self, BubbleLook, StatusMark};
+use crate::completion::RowPhase;
 use crate::dialog::{self, Content, Dialog, ErrorText, SignInForm};
 use crate::i18n::{self, I18n, Locale, Msg};
-use crate::panel_view::{self, FooterStatus, PanelData};
+use crate::panel_view::{self, Check, CheckboxLook, FooterStatus, PanelData, PanelInput};
 use crate::theme::{self, Mode, Palette, Tokens, TypeToken};
 use crate::ui_state::Tab;
 use crate::widgets::{self, Button, Dropdown, Field, Segmented, State, Switch, icon};
 use crate::{demo, fonts, stderr_log};
-use tracing::error;
 
 const TITLE: &str = "Bubble for Todoist widget gallery";
 /// Width of a field or a dropdown in the gallery.
@@ -80,12 +84,15 @@ struct Gallery {
     panel_data: Option<(Locale, Vec<Option<PanelData>>)>,
 }
 
-/// A panel preview: its lists, its footer and the tab it shows.
+/// A panel preview: its lists, its footer, the tab it shows and its rows being completed.
 struct PanelSample {
     name: &'static str,
     lists: Option<Arc<Lists>>,
     footer: FooterStatus,
     tab: Tab,
+    offline: bool,
+    completing: Vec<(TaskId, RowPhase)>,
+    draft: String,
 }
 
 impl Gallery {
@@ -457,16 +464,24 @@ impl Gallery {
                         ui.add_space(theme::SPACE_4);
                         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                         dialog::paint_window_frame(ui.painter(), rect, Tokens::of(ui));
+                        let hint = panel_view::quick_add_hint(
+                            &self.i18n,
+                            data.as_ref()
+                                .and_then(|data| data.lists.language.as_deref()),
+                        );
+                        let input = PanelInput {
+                            data: data.as_ref(),
+                            footer: &sample.footer,
+                            i18n: &self.i18n,
+                            scroll_to_top: false,
+                            focus_quick_add: false,
+                            quick_add_hint: &hint,
+                            offline: sample.offline,
+                            completing: &sample.completing,
+                            now: sample_now(),
+                        };
                         ui.push_id(sample.name, |ui| {
-                            panel_view::show(
-                                ui,
-                                rect,
-                                data.as_ref(),
-                                &mut sample.tab,
-                                &sample.footer,
-                                &self.i18n,
-                                false,
-                            );
+                            panel_view::show(ui, rect, &input, &mut sample.tab, &mut sample.draft);
                         });
                     });
                     ui.add_space(theme::WINDOW_MARGIN);
@@ -519,6 +534,7 @@ impl eframe::App for Gallery {
                     self.window_parts(ui);
                     self.icons(ui);
                     self.bubbles(ui);
+                    checkboxes(ui);
                     self.panels(ui);
                     self.dialogs(ui);
                     self.strings(ui);
@@ -636,40 +652,70 @@ fn previews(ui: &mut Ui, dialogs: &mut [(&'static str, Dialog)], i18n: &I18n) {
     }
 }
 
-/// The panel in its states, around a fixed moment so that the previews do not change.
-fn panel_samples() -> Vec<PanelSample> {
-    let timezone = chrono_tz::UTC;
-    let now = Utc
-        .with_ymd_and_hms(2025, 12, 15, 14, 10, 0)
+/// The moment of the panel previews, fixed so that they do not change.
+fn sample_now() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2025, 12, 15, 14, 10, 0)
         .single()
-        .unwrap_or_default();
-    let lists = demo::sample_store(now, "en").and_then(|store| {
+        .unwrap_or_default()
+}
+
+/// The demo's tasks, with changes queued 30 s before `sample_now` when `queued`.
+fn sample_lists(queued: bool) -> Option<Arc<Lists>> {
+    let now = sample_now();
+    let lists = demo::sample_store(now, "en").and_then(|mut store| {
+        if queued {
+            let ago = now - TimeDelta::seconds(30);
+            let rename = TaskFields {
+                content: Some("Call the dentist to move the appointment to Friday".to_owned()),
+                ..TaskFields::default()
+            };
+            for change in [
+                Change::QuickAdd("Buy milk tomorrow 8am #Home".to_owned()),
+                Change::QuickAdd("Renew the car insurance p2".to_owned()),
+                Change::Update(TaskId::new("demo-3"), rename),
+            ] {
+                store
+                    .enqueue(change, ago)
+                    .map_err(|err| format!("cannot queue a sample change: {err}"))?;
+            }
+        }
         store
             .lists(now)
             .map_err(|err| format!("cannot read the sample lists: {err}"))
     });
-    let full = match lists {
-        Ok(lists) => Arc::new(lists),
+    match lists {
+        Ok(lists) => Some(Arc::new(lists)),
         Err(err) => {
             error!("gallery: {err}");
-            return Vec::new();
+            None
         }
-    };
-    let all_clear = Arc::new(Lists {
-        today: TodayView::default(),
-        ..(*full).clone()
+    }
+}
+
+/// The panel in its states.
+fn panel_samples() -> Vec<PanelSample> {
+    let timezone = chrono_tz::UTC;
+    let full = sample_lists(false);
+    let queued = sample_lists(true);
+    let all_clear = full.as_ref().map(|full| {
+        Arc::new(Lists {
+            today: TodayView::default(),
+            ..(**full).clone()
+        })
     });
-    let nothing_due = Arc::new(Lists {
-        today: TodayView::default(),
-        upcoming: full
-            .upcoming
-            .iter()
-            .map(|day| bubble_core::UpcomingDay {
-                day: day.day,
-                tasks: Vec::new(),
-            })
-            .collect(),
-        ..(*full).clone()
+    let nothing_due = full.as_ref().map(|full| {
+        Arc::new(Lists {
+            today: TodayView::default(),
+            upcoming: full
+                .upcoming
+                .iter()
+                .map(|day| bubble_core::UpcomingDay {
+                    day: day.day,
+                    tasks: Vec::new(),
+                })
+                .collect(),
+            ..(**full).clone()
+        })
     });
     let footer = |snapshot: Snapshot, syncing_for| {
         panel_view::footer_status(&snapshot, syncing_for, timezone)
@@ -684,62 +730,139 @@ fn panel_samples() -> Vec<PanelSample> {
         queued: 0,
         failed: 0,
     };
+    let sample = |name, lists: Option<Arc<Lists>>, footer, tab| PanelSample {
+        name,
+        lists,
+        footer,
+        tab,
+        offline: false,
+        completing: Vec::new(),
+        draft: String::new(),
+    };
     vec![
-        PanelSample {
-            name: "Today, synced",
-            lists: Some(Arc::clone(&full)),
-            footer: footer(snapshot.clone(), None),
-            tab: Tab::Today,
-        },
-        PanelSample {
-            name: "Upcoming, syncing for over 1 s",
-            lists: Some(full),
-            footer: footer(
+        sample(
+            "Today, synced",
+            full.clone(),
+            footer(snapshot.clone(), None),
+            Tab::Today,
+        ),
+        sample(
+            "Upcoming, syncing for over 1 s",
+            full,
+            footer(
                 Snapshot {
                     syncing: true,
                     ..snapshot.clone()
                 },
                 Some(Duration::from_secs(2)),
             ),
-            tab: Tab::Upcoming,
-        },
+            Tab::Upcoming,
+        ),
         PanelSample {
-            name: "Today all clear, offline",
-            lists: Some(all_clear),
-            footer: footer(
+            offline: true,
+            completing: vec![(TaskId::new("demo-4"), RowPhase::Struck)],
+            draft: "Pick up the parcel at 6pm".to_owned(),
+            ..sample(
+                "Offline: changes waiting, a task completing, a draft",
+                queued,
+                footer(
+                    Snapshot {
+                        offline: true,
+                        queued: 3,
+                        ..snapshot.clone()
+                    },
+                    None,
+                ),
+                Tab::Today,
+            )
+        },
+        sample(
+            "Today all clear, offline",
+            all_clear,
+            footer(
                 Snapshot {
                     offline: true,
                     ..snapshot.clone()
                 },
                 None,
             ),
-            tab: Tab::Today,
-        },
-        PanelSample {
-            name: "Upcoming with nothing due, token refused",
-            lists: Some(nothing_due),
-            footer: footer(
+            Tab::Today,
+        ),
+        sample(
+            "Upcoming with nothing due, token refused",
+            nothing_due,
+            footer(
                 Snapshot {
                     auth: Auth::Refused,
                     ..snapshot.clone()
                 },
                 None,
             ),
-            tab: Tab::Upcoming,
-        },
-        PanelSample {
-            name: "Before the first sync",
-            lists: None,
-            footer: footer(
+            Tab::Upcoming,
+        ),
+        sample(
+            "Before the first sync",
+            None,
+            footer(
                 Snapshot {
                     last_synced_at: None,
                     ..snapshot
                 },
                 None,
             ),
-            tab: Tab::Today,
-        },
+            Tab::Today,
+        ),
     ]
+}
+
+/// The task checkbox in its states, for each priority.
+fn checkboxes(ui: &mut Ui) {
+    section(ui, "Checkbox");
+    let tokens = Tokens::of(ui);
+    let color = tokens.color.text_muted;
+    let columns = [
+        ("Rest", Check::None, false),
+        ("Hover", Check::Preview, false),
+        ("Completing", Check::Done, false),
+        ("Pending task", Check::None, true),
+        ("Pending, hover", Check::Preview, true),
+    ];
+    Grid::new("checkboxes")
+        .spacing([theme::SPACE_8, theme::SPACE_6])
+        .show(ui, |ui| {
+            ui.label("");
+            for (name, _, _) in columns {
+                ui.label(theme::TYPE_META.rich(name, color));
+            }
+            ui.end_row();
+            for (name, priority) in [
+                ("p1", Priority::P1),
+                ("p2", Priority::P2),
+                ("p3", Priority::P3),
+                ("p4", Priority::P4),
+            ] {
+                row_label(ui, name);
+                for (_, check, dashed) in columns {
+                    let (rect, _) = ui.allocate_exact_size(
+                        Vec2::splat(theme::CHECKBOX_SIZE + 2.0 * theme::SPACE_2),
+                        Sense::hover(),
+                    );
+                    // A pending task has no priority yet: its ring is p4's.
+                    let shown = if dashed { Priority::P4 } else { priority };
+                    panel_view::paint_checkbox(
+                        ui.painter(),
+                        rect.center(),
+                        &CheckboxLook {
+                            priority: shown,
+                            dashed,
+                            check,
+                        },
+                        tokens,
+                    );
+                }
+                ui.end_row();
+            }
+        });
 }
 
 fn sign_in_samples() -> Vec<(&'static str, Dialog)> {

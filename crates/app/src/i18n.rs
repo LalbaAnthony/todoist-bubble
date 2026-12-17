@@ -82,10 +82,21 @@ pub enum Msg {
     ErrorSettingsText,
     ErrorStartHeading,
     ErrorEngineStopped,
+    QuickAddLabel,
+    QuickAddHint,
+    /// Takes `example`.
+    QuickAddHintExample,
     TabToday,
     TabUpcoming,
     SectionOverdue,
     SectionToday,
+    SectionPending,
+    PendingOffline,
+    PendingOnline,
+    PendingNotParsed,
+    RowWaiting,
+    /// Takes `title`.
+    RowComplete,
     DayYesterday,
     DayTomorrow,
     ListNothingDue,
@@ -95,6 +106,8 @@ pub enum Msg {
     FooterSynced,
     FooterSyncing,
     FooterOffline,
+    /// Takes `count`, a number.
+    FooterOfflineQueued,
     FooterAuthError,
     FooterNotSynced,
     /// Takes `day`: `mon` to `sun`.
@@ -112,7 +125,7 @@ pub enum Msg {
 }
 
 impl Msg {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 51] = [
         Self::Close,
         Self::Quit,
         Self::SignInHeading,
@@ -134,10 +147,19 @@ impl Msg {
         Self::ErrorSettingsText,
         Self::ErrorStartHeading,
         Self::ErrorEngineStopped,
+        Self::QuickAddLabel,
+        Self::QuickAddHint,
+        Self::QuickAddHintExample,
         Self::TabToday,
         Self::TabUpcoming,
         Self::SectionOverdue,
         Self::SectionToday,
+        Self::SectionPending,
+        Self::PendingOffline,
+        Self::PendingOnline,
+        Self::PendingNotParsed,
+        Self::RowWaiting,
+        Self::RowComplete,
         Self::DayYesterday,
         Self::DayTomorrow,
         Self::ListNothingDue,
@@ -146,6 +168,7 @@ impl Msg {
         Self::FooterSynced,
         Self::FooterSyncing,
         Self::FooterOffline,
+        Self::FooterOfflineQueued,
         Self::FooterAuthError,
         Self::FooterNotSynced,
         Self::Weekday,
@@ -179,10 +202,19 @@ impl Msg {
             Self::ErrorSettingsText => "error-settings-text",
             Self::ErrorStartHeading => "error-start-heading",
             Self::ErrorEngineStopped => "error-engine-stopped",
+            Self::QuickAddLabel => "quick-add-label",
+            Self::QuickAddHint => "quick-add-hint",
+            Self::QuickAddHintExample => "quick-add-hint-example",
             Self::TabToday => "tab-today",
             Self::TabUpcoming => "tab-upcoming",
             Self::SectionOverdue => "section-overdue",
             Self::SectionToday => "section-today",
+            Self::SectionPending => "section-pending",
+            Self::PendingOffline => "pending-offline",
+            Self::PendingOnline => "pending-online",
+            Self::PendingNotParsed => "pending-not-parsed",
+            Self::RowWaiting => "row-waiting",
+            Self::RowComplete => "row-complete",
             Self::DayYesterday => "day-yesterday",
             Self::DayTomorrow => "day-tomorrow",
             Self::ListNothingDue => "list-nothing-due",
@@ -191,6 +223,7 @@ impl Msg {
             Self::FooterSynced => "footer-synced",
             Self::FooterSyncing => "footer-syncing",
             Self::FooterOffline => "footer-offline",
+            Self::FooterOfflineQueued => "footer-offline-queued",
             Self::FooterAuthError => "footer-auth-error",
             Self::FooterNotSynced => "footer-not-synced",
             Self::Weekday => "weekday",
@@ -215,6 +248,9 @@ impl Msg {
         args.set("hour24", "14");
         args.set("minute", "32");
         args.set("period", "pm");
+        args.set("example", "Call the bank tomorrow 10am #Personal p2");
+        args.set("title", "Water the plants");
+        args.set("count", 3);
         args
     }
 

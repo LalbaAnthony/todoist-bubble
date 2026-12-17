@@ -360,6 +360,13 @@ pub const RESIZE_BAND: f32 = 5.0;
 /// The active tab's underline.
 pub const TAB_UNDERLINE: f32 = 2.0;
 pub const CHECKBOX_RING_WIDTH: f32 = 1.5;
+/// The dashes of a pending task's ring, along the ring.
+pub const CHECKBOX_DASH: f32 = 3.0;
+pub const CHECKBOX_DASH_GAP: f32 = 2.0;
+/// The check drawn in a checkbox: its width, and its stroke when the task is being completed;
+/// the hover preview uses `CHECKBOX_RING_WIDTH`.
+pub const CHECK_MARK_SIZE: f32 = 10.0;
+pub const CHECK_MARK_WIDTH: f32 = 2.0;
 /// Vertical padding of the empty Today tab.
 pub const EMPTY_STATE_PADDING_Y: f32 = 40.0;
 /// Transparent margin around the panel and the dialog windows, wide enough for `shadow.window`.
@@ -376,6 +383,10 @@ pub const MOTION_OPEN: f32 = 0.120;
 pub const MOTION_CLOSE: f32 = 0.080;
 /// The panel opens from this scale to 1.
 pub const MOTION_OPEN_SCALE: f32 = 0.98;
+/// A completed task stays struck through this long, even without animations: it is feedback.
+pub const MOTION_COMPLETED: f32 = 1.5;
+/// Then its row collapses.
+pub const MOTION_COLLAPSE: f32 = 0.120;
 
 /// Mixes `from` toward `to` by `amount`, channel by channel in sRGB, alpha kept from `from`.
 pub fn mix(from: Color32, to: Color32, amount: f32) -> Color32 {

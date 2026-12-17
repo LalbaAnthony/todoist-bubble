@@ -32,12 +32,28 @@ error-settings-text = Fix or delete { $path }, then start Bubble for Todoist aga
 error-start-heading = Bubble for Todoist cannot start
 error-engine-stopped = The sync engine stopped.
 
-## Panel (docs/specs.md, sections 4.3, 4.5 and 4.12)
+## Panel (docs/specs.md, sections 4.3, 4.5, 4.6, 4.7 and 4.12)
 
+# The quick-add input's name for screen readers.
+quick-add-label = Quick add
+# The quick-add placeholder when the Todoist account's language has no example.
+quick-add-hint = Add a task
+# $example: a quick-add text in the Todoist account's language, which Todoist parses.
+quick-add-hint-example = Add a task: { $example }
 tab-today = Today
 tab-upcoming = Upcoming
 section-overdue = Overdue
 section-today = Today
+section-pending = Pending
+# Pending section subtitle, offline.
+pending-offline = Sent to Todoist when back online
+# Pending section subtitle, online.
+pending-online = Waiting for Todoist
+pending-not-parsed = Not parsed yet
+# The mark of a row whose change waits for Todoist.
+row-waiting = Waiting to sync
+# $title: the task's title. The checkbox's name for screen readers.
+row-complete = Complete { $title }
 day-yesterday = Yesterday
 day-tomorrow = Tomorrow
 list-nothing-due = Nothing due
@@ -47,6 +63,11 @@ list-see-upcoming = See upcoming tasks
 footer-synced = Synced at { $time }
 footer-syncing = Syncing…
 footer-offline = Offline
+# $count: the number of changes waiting for Todoist, 1 or more.
+footer-offline-queued = { $count ->
+    [one] Offline, 1 change queued
+   *[other] Offline, { $count } changes queued
+}
 footer-auth-error = Authentication error
 footer-not-synced = Not synced yet
 
