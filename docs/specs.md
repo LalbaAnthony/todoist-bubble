@@ -77,7 +77,7 @@ Only one instance runs at a time: launching the application again brings the run
 - Layout from top to bottom: quick-add input, tabs `Today | Upcoming`, the active list, a footer with the sync status and the failed changes entry.
 - Resizable from its edges and corners, through the OS; the size is remembered and kept inside the work area. Default 380×560 px, minimum 320×400 px.
 - Closes on focus loss, on `Esc`, or on a click on the bubble.
-- Opens on the tab shown last, scrolled to the top, with the lists of the cache; it starts a sync (5.2), and the lists are read again after each sync while it is open.
+- Opens on the tab shown last, scrolled to the top, with the keyboard focus in the quick-add input and the lists of the cache; it starts a sync (5.2), and the lists are read again after each sync and each change while it is open.
 
 ### 4.4 Hotkey overlay
 
@@ -95,19 +95,20 @@ Only one instance runs at a time: launching the application again brings the run
 - Order: Todoist's order: tasks with a `day_order` first, by that order, then tasks without one (a negative `day_order`, `-1` in practice); ties by project, in the sidebar order with the Inbox first, then by position in the project (`child_order` along the parent chain, a subtask right after its parent). The Overdue section is ordered by due day first.
 - Overdue holds the tasks due on previous days: a task due earlier today stays in the Today section until midnight.
 - Subtasks are flat rows with a small `↳ parent title` hint, left out when the parent is not in the cache.
-- A row shows: a checkbox colored by priority, the title on one line, and a meta line with the due date or time, a recurring mark, the labels, the parent hint and the project name. Overdue rows show the day only (`Yesterday`, then the date), never the time; Today and Upcoming rows show the due time, if any, since their section header gives the day. When the meta line is too narrow, the parent hint is shortened then dropped, then the labels go from the last one; the date, the recurring mark and the project stay. A row with changes not yet read back from Todoist shows a pending-sync mark; the subtasks a change moves or hides with it do not.
-- Tasks added offline by quick-add, not yet parsed by Todoist, appear in a Pending section at the top of the Today tab, with their raw text. They live in the queue only, not in the cache: a later edit of the title replaces the text shown, and completing one removes it from the section.
+- A row shows: a checkbox colored by priority, the title on one line, and a meta line with the due date or time, a recurring mark, the labels, the parent hint and the project name. Overdue rows show the day only (`Yesterday`, then the date), never the time; Today and Upcoming rows show the due time, if any, since their section header gives the day. When the meta line is too narrow, the parent hint is shortened then dropped, then the labels go from the last one; the date, the recurring mark and the project stay. A row whose change waits for Todoist shows a pending-sync mark, `Waiting to sync` after the date, once the change has waited 1 s, so that a quick answer does not flicker; the subtasks a change moves or hides with it do not.
+- Tasks added by quick-add that Todoist has not created yet appear, once they have waited 1 s, in a Pending section at the top of the Today tab, with their raw text and `Not parsed yet`. The section header reads `Pending`, followed by `Sent to Todoist when back online` while offline and `Waiting for Todoist` otherwise. These tasks live in the queue only, not in the cache: a later edit of the title replaces the text shown, and completing one removes it from the section. They count neither in the Today tab nor in the badge, and an empty Today tab keeps its empty state under the section.
 - An Upcoming day with no task keeps its header and shows "Nothing due". An empty Today tab shows "Nothing left for today." with a button that opens the Upcoming tab.
 
 ### 4.6 Quick-add
 
-- One-line input at the top of the panel and of the hotkey overlay.
+- One-line input at the top of the panel and of the hotkey overlay. Its placeholder is `Add a task: ` followed by an example in the language of the Todoist account, which parses it: `Call the bank tomorrow 10am #Personal p2` in English, `Appeler la banque demain 10h #Perso p2` in French; for another language, and before the first sync, the placeholder is `Add a task` alone. Screen readers name it `Quick add`.
+- In the panel, `Enter` adds the task and closes the panel; on an empty or blank input it does nothing. Text not added yet is kept in memory for the next opening.
 - The text is sent unchanged to Todoist's quick-add endpoint, which parses dates, `#project`, `@label` and `p1`–`p4`. Without a `#project`, the task goes to the Inbox.
-- Offline, the task appears at once in the Pending section with its raw text, and is sent when the connection returns.
+- When Todoist has not created the task 1 s later, offline or on a slow connection, it appears in the Pending section with its raw text; offline, it is sent when the connection returns.
 
 ### 4.7 Completing
 
-- Clicking the checkbox strikes the row through for about 1.5 s, then removes it. There is no undo.
+- Clicking the checkbox sends the completion at once. The row stays in place, struck through, for 1.5 s, then collapses; meanwhile the panel holds the newer lists and shows them once the row is gone. There is no undo. Screen readers name the checkbox `Complete` followed by the task title.
 - A recurring task is hidden after completion until the next sync brings back its next occurrence, which appears in Upcoming when it falls within 7 days.
 - Completing a task that does not recur hides its subtasks too, as Todoist completes them with it.
 - Offline, the completion is queued like any other change.
@@ -273,7 +274,7 @@ All crates use edition 2024 and `publish = false`. The Rust version is pinned in
 
 ### 6.4 Local store
 
-One SQLite database in WAL mode. Schema migrations, written with `rusqlite_migration`, are applied at startup. There are no foreign keys: Todoist keeps the data consistent. Booleans are 0 or 1, times are RFC 3339 text in UTC.
+One SQLite database in WAL mode. Schema migrations, written with `rusqlite_migration`, are applied at startup. There are no foreign keys: Todoist keeps the data consistent. Booleans are 0 or 1, times are RFC 3339 text in UTC; the times of the queue (`operations`, `id_map`) are to the millisecond, since the 1 s rules of the panel compare them.
 
 | Table        | Content                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
