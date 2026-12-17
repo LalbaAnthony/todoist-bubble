@@ -115,6 +115,9 @@ mod tests {
             upcoming: Vec::new(),
             pending: Vec::new(),
             failed: Vec::new(),
+            start_day: chrono::Weekday::Mon,
+            projects: Vec::new(),
+            labels: Vec::new(),
         })
     }
 

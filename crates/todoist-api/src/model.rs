@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Utc, Weekday};
 use chrono_tz::Tz;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -145,6 +145,8 @@ pub struct User {
     pub inbox_project_id: ProjectId,
     /// `tz_info.timezone`: "today" is computed in this timezone (docs/specs.md, section 4.5).
     pub timezone: Tz,
+    /// The first day of the week, for the date picker; Monday when Todoist does not say.
+    pub start_day: Weekday,
 }
 
 #[derive(Deserialize)]
@@ -153,6 +155,23 @@ struct UserWire {
     lang: String,
     inbox_project_id: ProjectId,
     tz_info: TzInfoWire,
+    /// 1 is Monday, 7 is Sunday.
+    #[serde(default)]
+    start_day: Option<u8>,
+}
+
+/// The weekday of Todoist's `start_day`, where 1 is Monday and 7 is Sunday; Monday for any other
+/// value.
+pub fn weekday_from_start_day(start_day: u8) -> Weekday {
+    match start_day {
+        2 => Weekday::Tue,
+        3 => Weekday::Wed,
+        4 => Weekday::Thu,
+        5 => Weekday::Fri,
+        6 => Weekday::Sat,
+        7 => Weekday::Sun,
+        _ => Weekday::Mon,
+    }
 }
 
 #[derive(Deserialize)]
@@ -174,6 +193,7 @@ impl TryFrom<UserWire> for User {
             lang: wire.lang,
             inbox_project_id: wire.inbox_project_id,
             timezone,
+            start_day: weekday_from_start_day(wire.start_day.unwrap_or(1)),
         })
     }
 }
@@ -181,6 +201,26 @@ impl TryFrom<UserWire> for User {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_week_starts_on_todoist_start_day() {
+        let user = |start_day: serde_json::Value| -> User {
+            let mut json = serde_json::json!({
+                "id": "1",
+                "lang": "en",
+                "inbox_project_id": "2",
+                "tz_info": {"timezone": "Europe/Paris"},
+            });
+            if !start_day.is_null() {
+                json["start_day"] = start_day;
+            }
+            serde_json::from_value(json).expect("the user deserializes")
+        };
+        assert_eq!(user(serde_json::json!(7)).start_day, Weekday::Sun);
+        assert_eq!(user(serde_json::json!(1)).start_day, Weekday::Mon);
+        assert_eq!(user(serde_json::Value::Null).start_day, Weekday::Mon);
+        assert_eq!(weekday_from_start_day(0), Weekday::Mon);
+    }
 
     #[test]
     fn priority_maps_ui_to_api_inverted() {

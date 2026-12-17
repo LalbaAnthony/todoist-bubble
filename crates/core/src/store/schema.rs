@@ -111,6 +111,15 @@ const MIGRATION_LIST: &[M<'static>] = &[
     ) STRICT;
     "#,
     ),
+    M::up(
+        r#"
+    -- The first day of the week of the account, for the date picker: 1 is Monday, 7 is Sunday.
+    ALTER TABLE user ADD COLUMN start_day INTEGER NOT NULL DEFAULT 1;
+
+    -- The next sync is a full one, which brings the user's start_day.
+    DELETE FROM sync_state;
+    "#,
+    ),
 ];
 
 pub(super) const MIGRATIONS: Migrations<'static> = Migrations::from_slice(MIGRATION_LIST);

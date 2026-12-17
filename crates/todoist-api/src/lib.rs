@@ -18,7 +18,7 @@ pub use command::{Command, CommandKind, DueUpdate, ItemUpdate, MAX_COMMANDS_PER_
 pub use due::{Due, DueDate};
 pub use error::{ApiError, Error, ErrorClass, NetworkErrorKind};
 pub use ids::{LabelId, ProjectId, TaskId, UserId};
-pub use model::{Item, Label, Priority, Project, User};
+pub use model::{Item, Label, Priority, Project, User, weekday_from_start_day};
 pub use raw::WithRaw;
 pub use sync::{CommandStatus, ResourceType, SyncRequest, SyncResponse, SyncToken};
 pub use token::ApiToken;

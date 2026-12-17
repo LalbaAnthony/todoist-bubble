@@ -107,12 +107,14 @@ fn apply(
 fn save_user(tx: &Transaction<'_>, user: &User) -> Result<(), StoreError> {
     tx.execute("DELETE FROM user", [])?;
     tx.execute(
-        "INSERT INTO user (id, timezone, lang, inbox_project_id) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO user (id, timezone, lang, inbox_project_id, start_day)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
             user.id.as_str(),
             user.timezone.name(),
             user.lang,
-            user.inbox_project_id.as_str()
+            user.inbox_project_id.as_str(),
+            user.start_day.number_from_monday()
         ],
     )?;
     Ok(())

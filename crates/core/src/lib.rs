@@ -17,13 +17,13 @@ pub use engine::{
     SignInFailure, Snapshot, TokenVault,
 };
 pub use queue::{
-    Change, DUPLICATE_WINDOW, DueChange, FailedChange, ID_MAP_RETENTION, OperationId, PendingTask,
-    QueueCounts, QueuedChange, TaskFields, is_local,
+    Change, DUPLICATE_WINDOW, DueChange, FailedChange, FailureReason, ID_MAP_RETENTION,
+    OperationId, PendingTask, QueueCounts, QueuedChange, TaskFields, is_local,
 };
 pub use replay::{REPLAY_BACKOFF_FIRST, REPLAY_BACKOFF_MAX};
 pub use settings::{
     BubbleSize, DEFAULT_HOTKEY, Language, LoadedSettings, LogLevel, Settings, SettingsError, Theme,
 };
-pub use store::{ApplySummary, OTHER_ACCOUNT_ERROR, Store, StoreError};
+pub use store::{ApplySummary, Store, StoreError};
 pub use sync::{READ_RESOURCES, SyncError, full_sync, read_sync};
-pub use tasks::{Lists, TaskDue, TaskRow, TodayView, UPCOMING_DAYS, UpcomingDay};
+pub use tasks::{Lists, ProjectChoice, TaskDue, TaskRow, TodayView, UPCOMING_DAYS, UpcomingDay};

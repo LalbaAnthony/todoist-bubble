@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bubble_core::{
-    Auth, Change, Command, Engine, EngineConfig, EngineHandle, Event, Lists, OTHER_ACCOUNT_ERROR,
+    Auth, Change, Command, Engine, EngineConfig, EngineHandle, Event, FailureReason, Lists,
     SignInFailure, Snapshot, Store, TokenVault,
 };
 use chrono::{SecondsFormat, Utc};
@@ -829,7 +829,12 @@ async fn a_refused_change_can_be_retried_then_discarded() {
     let lists = lists_where(&running, |lists| !lists.failed.is_empty()).await;
     let failed = &lists.failed[0];
     assert_eq!(failed.task_id.as_str(), "missing");
-    assert_eq!(failed.error.as_deref(), Some("NOT_FOUND: Task not found"));
+    assert_eq!(
+        failed.error,
+        Some(FailureReason::Refused(
+            "NOT_FOUND: Task not found".to_owned()
+        ))
+    );
     let snapshot = wait_for_snapshot(&mut running, |s| s.failed == 1).await;
     assert_eq!(snapshot.queued, 0);
 
@@ -968,7 +973,7 @@ async fn another_account_moves_the_queue_to_the_failed_list() {
 
     send(&running, Command::SendLists);
     let lists = next_lists(&running).await;
-    assert_eq!(lists.failed[0].error.as_deref(), Some(OTHER_ACCOUNT_ERROR));
+    assert_eq!(lists.failed[0].error, Some(FailureReason::OtherAccount));
     tokio::time::sleep(QUIET).await;
     assert_eq!(sync_requests(&server).await, 1, "nothing is sent");
 }

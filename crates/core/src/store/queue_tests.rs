@@ -7,12 +7,12 @@ use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use serde_json::{Map, Value, json};
 use todoist_api::{CommandKind, Item, Priority, ProjectId, SyncResponse, TaskId, Uuid, WithRaw};
 
+use super::Store;
 use super::tests::{
     SOMEONE_ELSE, full_sync, incremental, now, on, project, response, store_with, task, with, work,
 };
-use super::{OTHER_ACCOUNT_ERROR, Store};
 use crate::queue::{
-    Change, DueChange, OperationId, QueueCounts, QueuedChange, TaskFields, is_local,
+    Change, DueChange, FailureReason, OperationId, QueueCounts, QueuedChange, TaskFields, is_local,
 };
 use crate::replay::{GuardOutcome, NextReplay, ReplayOutcome, ReplayStep, RequestFailure};
 use crate::tasks::TaskRow;
@@ -493,8 +493,10 @@ fn a_refused_change_fails_with_the_later_changes_of_its_task_and_is_undone() {
     assert_eq!(failed[0].id, renamed);
     assert_eq!(failed[0].task.as_deref(), Some("Task a"));
     assert_eq!(
-        failed[0].error.as_deref(),
-        Some("NOT_FOUND: Task not found")
+        failed[0].error,
+        Some(FailureReason::Refused(
+            "NOT_FOUND: Task not found".to_owned()
+        ))
     );
     assert!(
         matches!(&failed[0].change, QueuedChange::Update(fields) if fields.content.as_deref() == Some("One"))
@@ -698,6 +700,14 @@ fn a_quick_add_that_may_have_created_its_task_is_searched_for_first() {
         store.pending_tasks().expect("reads").is_empty(),
         "a failed quick-add is not pending"
     );
+    let failed = store.failed_changes().expect("reads");
+    assert!(failed[0].maybe_applied, "the list says it may exist");
+    assert_eq!(
+        failed[0].error,
+        Some(FailureReason::Refused(
+            "unexpected response from Todoist".to_owned()
+        ))
+    );
     assert!(store.retry_failed(op, now()).expect("retried"));
     assert!(matches!(plan(&mut store), Some(ReplayStep::Guard(_))));
 
@@ -789,7 +799,7 @@ fn another_account_moves_the_queue_to_the_failed_list() {
     );
     assert!(store.done_operations().expect("reads").is_empty());
     let failed = store.failed_changes().expect("reads");
-    assert_eq!(failed[0].error.as_deref(), Some(OTHER_ACCOUNT_ERROR));
+    assert_eq!(failed[0].error, Some(FailureReason::OtherAccount));
 }
 
 #[test]

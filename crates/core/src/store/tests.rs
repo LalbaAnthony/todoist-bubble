@@ -608,3 +608,80 @@ fn a_cache_file_uses_wal_and_keeps_its_data() {
         }
     }
 }
+
+#[test]
+fn the_editor_offers_the_open_projects_in_sidebar_order_with_their_depth() {
+    let child = |id: &str, name: &str, parent: &str, order: i64| {
+        with(project(id, name, order), "parent_id", json!(parent))
+    };
+    let projects = vec![
+        project("work", "Work", 2),
+        child("clients", "Clients", "work", 1),
+        child("acme", "Acme", "clients", 1),
+        with(project("inbox", "Inbox", 9), "inbox_project", json!(true)),
+        project("home", "Home", 1),
+        with(project("old", "Old", 3), "is_archived", json!(true)),
+        child("old-child", "Old child", "old", 1),
+    ];
+    let store = store_with(&full_sync(projects, Vec::new()));
+
+    let choices = store.project_choices().expect("the projects read");
+    let listed: Vec<(&str, &str, u32)> = choices
+        .iter()
+        .map(|choice| (choice.id.as_str(), choice.name.as_str(), choice.depth))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("inbox", "Inbox", 0),
+            ("home", "Home", 0),
+            ("work", "Work", 0),
+            ("clients", "Clients", 1),
+            ("acme", "Acme", 2),
+        ]
+    );
+    assert_eq!(store.lists(now()).expect("reads").projects, choices);
+}
+
+#[test]
+fn the_editor_offers_the_personal_labels_in_todoist_order() {
+    let store = store_with(&response(json!({
+        "sync_token": "token-1",
+        "full_sync": true,
+        "user": user("Asia/Tokyo"),
+        "projects": work(),
+        "labels": [
+            with(label("2", "errands"), "item_order", json!(2)),
+            with(label("1", "waiting"), "item_order", json!(1)),
+        ],
+        "items": []
+    })));
+
+    assert_eq!(
+        store.lists(now()).expect("reads").labels,
+        ["waiting", "errands"]
+    );
+}
+
+#[test]
+fn the_week_starts_on_the_account_start_day() {
+    let store = Store::open_in_memory().expect("the cache opens");
+    assert_eq!(
+        store.lists(now()).expect("reads").start_day,
+        chrono::Weekday::Mon,
+        "Monday before the first sync"
+    );
+
+    let store = store_with(&response(json!({
+        "sync_token": "token-1",
+        "full_sync": true,
+        "user": with(user("Asia/Tokyo"), "start_day", json!(7)),
+        "projects": work(),
+        "labels": [],
+        "items": []
+    })));
+    assert_eq!(
+        store.lists(now()).expect("reads").start_day,
+        chrono::Weekday::Sun
+    );
+}

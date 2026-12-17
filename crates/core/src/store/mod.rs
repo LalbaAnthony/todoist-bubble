@@ -18,7 +18,6 @@ use chrono_tz::Tz;
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 pub use apply::ApplySummary;
-pub use queue::OTHER_ACCOUNT_ERROR;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {

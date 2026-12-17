@@ -31,7 +31,9 @@ pub(crate) fn local_task_id(uuid: &todoist_api::Uuid) -> TaskId {
 pub struct OperationId(i64);
 
 impl OperationId {
-    pub(crate) fn new(id: i64) -> Self {
+    /// An id as the store numbers it: the UI takes ids from the store, and builds one only for a
+    /// sample or a test.
+    pub fn new(id: i64) -> Self {
         Self(id)
     }
 
@@ -127,10 +129,23 @@ pub struct FailedChange {
     /// The task's title, or the text of its quick-add; `None` when the task is not in the cache.
     pub task: Option<String>,
     pub change: QueuedChange,
-    /// Todoist's message, in English; `None` for a change that waits behind an earlier failed
-    /// change of the same task.
-    pub error: Option<String>,
+    /// Why it failed; `None` for a change that waits behind an earlier failed change of the same
+    /// task.
+    pub error: Option<FailureReason>,
+    /// A quick-add whose task Todoist may have created: Retry looks for it before sending it again.
+    pub maybe_applied: bool,
     pub failed_at: DateTime<Utc>,
+}
+
+/// Why a change is in the failed list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FailureReason {
+    /// Todoist refused it, or its answer could not be read: the message, in English.
+    Refused(String),
+    /// It was made with another Todoist account than the one signed in.
+    OtherAccount,
+    /// Its task was added by a quick-add that is no longer in the queue.
+    NoTask,
 }
 
 /// The number of changes waiting for Todoist and of failed changes.

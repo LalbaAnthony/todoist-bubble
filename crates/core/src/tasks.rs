@@ -1,6 +1,6 @@
 //! What the task lists show (docs/specs.md, section 4.5).
 
-use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc, Weekday};
 use chrono_tz::Tz;
 use todoist_api::{DueDate, Priority, ProjectId, TaskId, UserId};
 
@@ -69,6 +69,8 @@ pub struct Lists {
     pub day: NaiveDate,
     /// The account timezone; UTC before the first sync.
     pub timezone: Tz,
+    /// The account's first day of the week; Monday before the first sync.
+    pub start_day: Weekday,
     /// The account language, such as `en` or `fr`; `None` before the first sync.
     pub language: Option<String>,
     pub today: TodayView,
@@ -77,4 +79,17 @@ pub struct Lists {
     pub pending: Vec<PendingTask>,
     /// Changes Todoist refused for good, and those waiting behind them, in queue order.
     pub failed: Vec<FailedChange>,
+    /// The projects a task can move to, in the sidebar order.
+    pub projects: Vec<ProjectChoice>,
+    /// The names of the personal labels, in Todoist's order.
+    pub labels: Vec<String>,
+}
+
+/// A project of the editor's project list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectChoice {
+    pub id: ProjectId,
+    pub name: String,
+    /// 0 for a top-level project, 1 for its subprojects, and so on.
+    pub depth: u32,
 }

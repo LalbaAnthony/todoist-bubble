@@ -22,13 +22,13 @@ use super::apply::save_item;
 use super::queries::read_user;
 use super::{Store, StoreError, in_transaction, overlay, read_timezone};
 use crate::queue::{
-    Change, DUPLICATE_WINDOW, DueChange, FailedChange, ID_MAP_RETENTION, OperationId, PendingTask,
-    QueueCounts, QueuedChange, TaskFields, is_local, local_task_id,
+    Change, DUPLICATE_WINDOW, DueChange, FailedChange, FailureReason, ID_MAP_RETENTION,
+    OperationId, PendingTask, QueueCounts, QueuedChange, TaskFields, is_local, local_task_id,
 };
 use crate::replay::{GuardOutcome, NextReplay, ReplayOutcome, ReplayStep, RequestFailure};
 
 /// The error of the changes moved to the failed list when another account signs in.
-pub const OTHER_ACCOUNT_ERROR: &str = "made with another Todoist account than the one signed in";
+const OTHER_ACCOUNT_ERROR: &str = "made with another Todoist account than the one signed in";
 
 /// The error of a change whose local task can never be created.
 const NO_TASK_ERROR: &str = "its task was never created";
@@ -409,7 +409,8 @@ impl Store {
                 task_id: operation.task_id.clone(),
                 task,
                 change: operation.payload.change(),
-                error: operation.last_error.clone(),
+                error: operation.last_error.as_deref().map(failure_reason),
+                maybe_applied: operation.maybe_applied,
                 failed_at: operation.updated_at,
             });
         }
@@ -763,6 +764,15 @@ impl From<NextReplay> for ReplayOutcome {
             answered: !matches!(next, NextReplay::Later { offline: true, .. }),
             next,
         }
+    }
+}
+
+/// The reason of a failed change, from the error stored with it.
+fn failure_reason(error: &str) -> FailureReason {
+    match error {
+        OTHER_ACCOUNT_ERROR => FailureReason::OtherAccount,
+        NO_TASK_ERROR => FailureReason::NoTask,
+        message => FailureReason::Refused(message.to_owned()),
     }
 }
 

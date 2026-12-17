@@ -2,15 +2,17 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Days, NaiveDate, Utc};
+use chrono::{DateTime, Days, NaiveDate, Utc, Weekday};
 use chrono_tz::Tz;
 use rusqlite::{Connection, OptionalExtension, params};
-use todoist_api::{DueDate, Priority, ProjectId, SyncToken, TaskId, User, UserId};
+use todoist_api::{
+    DueDate, Priority, ProjectId, SyncToken, TaskId, User, UserId, weekday_from_start_day,
+};
 
 use super::queue::parse_time;
 use super::{Store, StoreError, parse_timezone};
 use crate::day::due_time;
-use crate::tasks::{Lists, TaskDue, TaskRow, TodayView, UPCOMING_DAYS, UpcomingDay};
+use crate::tasks::{Lists, ProjectChoice, TaskDue, TaskRow, TodayView, UPCOMING_DAYS, UpcomingDay};
 
 impl Store {
     /// The token of the last read sync; `None` before the first one.
@@ -103,20 +105,81 @@ impl Store {
             .collect())
     }
 
-    /// Both tabs at `now`, with the day and the timezone they follow, the tasks not parsed yet
-    /// and the failed changes.
+    /// Both tabs at `now`, with the day and the timezone they follow, the tasks not parsed yet,
+    /// the failed changes, and the projects and labels the editor offers.
     pub fn lists(&self, now: DateTime<Utc>) -> Result<Lists, StoreError> {
         let user = self.user()?;
         let timezone = user.as_ref().map_or(Tz::UTC, |user| user.timezone);
         Ok(Lists {
             day: local_day(now, timezone),
             timezone,
+            start_day: user.as_ref().map_or(Weekday::Mon, |user| user.start_day),
             language: user.map(|user| user.lang),
             today: self.today(now)?,
             upcoming: self.upcoming(now)?,
             pending: self.pending_tasks()?,
             failed: self.failed_changes()?,
+            projects: self.project_choices()?,
+            labels: self.label_names()?,
         })
+    }
+
+    /// The projects a task can move to: not archived, in the sidebar order, each with its depth.
+    /// A subproject of an archived project is left out with it.
+    pub fn project_choices(&self) -> Result<Vec<ProjectChoice>, StoreError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT id, parent_id, child_order, is_inbox, name FROM projects WHERE is_archived = 0",
+        )?;
+        let projects = statement
+            .query_map([], |row| {
+                Ok((
+                    ProjectNode {
+                        id: row.get(0)?,
+                        parent_id: row.get(1)?,
+                        child_order: row.get(2)?,
+                        is_inbox: row.get(3)?,
+                    },
+                    row.get::<_, String>(4)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let archived_parent: HashSet<String> = self
+            .conn
+            .prepare_cached("SELECT id FROM projects WHERE is_archived = 1")?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let names: HashMap<String, String> = projects
+            .iter()
+            .map(|(node, name)| (node.id.clone(), name.clone()))
+            .collect();
+        let nodes = projects
+            .into_iter()
+            .map(|(node, _)| node)
+            .filter(|node| {
+                node.parent_id
+                    .as_ref()
+                    .is_none_or(|parent| !archived_parent.contains(parent))
+            })
+            .collect();
+        Ok(sidebar_order(nodes)
+            .into_iter()
+            .map(|(id, depth)| ProjectChoice {
+                name: names.get(&id).cloned().unwrap_or_default(),
+                id: ProjectId::new(id),
+                depth,
+            })
+            .collect())
+    }
+
+    /// The names of the personal labels, in Todoist's order.
+    pub fn label_names(&self) -> Result<Vec<String>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT name FROM labels ORDER BY item_order, name")?;
+        let names = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(names)
     }
 
     /// The bubble badge at `now`: open tasks due today or overdue, assigned to the user or to
@@ -147,19 +210,28 @@ fn add_days(day: NaiveDate, count: u32) -> Result<NaiveDate, StoreError> {
 }
 
 pub(super) fn read_user(conn: &Connection) -> Result<Option<User>, StoreError> {
-    let row: Option<(String, String, String, String)> = conn
+    let row: Option<(String, String, String, String, u8)> = conn
         .query_row(
-            "SELECT id, timezone, lang, inbox_project_id FROM user",
+            "SELECT id, timezone, lang, inbox_project_id, start_day FROM user",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .optional()?;
-    row.map(|(id, timezone, lang, inbox_project_id)| {
+    row.map(|(id, timezone, lang, inbox_project_id, start_day)| {
         Ok(User {
             id: UserId::new(id),
             lang,
             inbox_project_id: ProjectId::new(inbox_project_id),
             timezone: parse_timezone(&timezone)?,
+            start_day: weekday_from_start_day(start_day),
         })
     })
     .transpose()
@@ -399,9 +471,19 @@ struct ProjectNode {
     is_inbox: bool,
 }
 
-/// The rank of each project in the sidebar order: the Inbox, then the top-level projects by
-/// `child_order`, each followed by its subprojects.
+/// The rank of each project in the sidebar order.
 fn project_ranks(projects: Vec<ProjectNode>) -> HashMap<String, usize> {
+    sidebar_order(projects)
+        .into_iter()
+        .enumerate()
+        .map(|(rank, (id, _))| (id, rank))
+        .collect()
+}
+
+/// The projects in the sidebar order, each with its depth: the Inbox, then the top-level projects
+/// by `child_order`, each followed by its subprojects. A project whose parent is missing is
+/// top-level.
+fn sidebar_order(projects: Vec<ProjectNode>) -> Vec<(String, u32)> {
     let ids: HashSet<&str> = projects.iter().map(|project| project.id.as_str()).collect();
     let mut roots: Vec<&ProjectNode> = Vec::new();
     let mut children: HashMap<&str, Vec<&ProjectNode>> = HashMap::new();
@@ -420,16 +502,18 @@ fn project_ranks(projects: Vec<ProjectNode>) -> HashMap<String, usize> {
         siblings.sort_by_key(sibling_order);
     }
 
-    let mut ranks = HashMap::new();
-    let mut stack: Vec<&ProjectNode> = roots.into_iter().rev().collect();
-    while let Some(project) = stack.pop() {
-        if ranks.contains_key(&project.id) {
+    let mut order = Vec::with_capacity(projects.len());
+    let mut seen = HashSet::new();
+    let mut stack: Vec<(&ProjectNode, u32)> =
+        roots.into_iter().rev().map(|root| (root, 0)).collect();
+    while let Some((project, depth)) = stack.pop() {
+        if !seen.insert(project.id.as_str()) {
             continue;
         }
-        ranks.insert(project.id.clone(), ranks.len());
+        order.push((project.id.clone(), depth));
         if let Some(siblings) = children.get(project.id.as_str()) {
-            stack.extend(siblings.iter().rev());
+            stack.extend(siblings.iter().rev().map(|child| (*child, depth + 1)));
         }
     }
-    ranks
+    order
 }
