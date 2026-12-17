@@ -180,10 +180,12 @@ Done when: adding and completing work online and offline, and the queue replays 
 
 Goal: editing tasks and handling refused changes.
 
-- [ ] Inline editor: title, description, due date, priority, project, labels; keyboard shortcuts, Save and Cancel.
-- [ ] Due date as text sent in the account's language, and calendar picker with the recurrence warning.
-- [ ] Only the changed fields are queued; a project change becomes `item_move`.
-- [ ] Failed changes list with Retry and Discard, footer entry, orange dot.
+- [x] Inline editor: title, description, due date, priority, project, labels; keyboard shortcuts, Save and Cancel.
+- [x] Due date as text sent in the account's language, and calendar picker with the recurrence warning.
+- [x] Only the changed fields are queued; a project change becomes `item_move`.
+- [x] Failed changes list with Retry and Discard, footer entry, orange dot.
+
+Decisions taken at the start: what closing the panel, a click on another row and a blank title do to the editor; live lists while editing; the picker's week start, time field and result; the bubble dot when both marks apply; one card per task in the failed list and its error texts. They are recorded in `docs/specs.md`, sections 4.2, 4.5, 4.8 and 4.12.
 
 Done when: every field can be edited online and offline, and a refused change shows in the list.
 
