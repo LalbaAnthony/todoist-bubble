@@ -1,8 +1,8 @@
 //! `todoist-bubble --gallery`: every shared widget in each state, the bubble, its menu and the tray
 //! icon, the panel with its editor and failed changes list, the hotkey overlay with the keyboard
-//! selection, the editor's lists and date picker, the first-run and error windows, the strings,
-//! and every token of docs/design.md, in light or dark and in English or French. A developer tool:
-//! it reads no settings, keyring or cache, and its own labels stay in English.
+//! selection, the editor's lists and date picker, the first-run, error and settings windows, the
+//! strings, and every token of docs/design.md, in light or dark and in English or French. A
+//! developer tool: it reads no settings, keyring or cache, and its own labels stay in English.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use bubble_core::{
     Auth, BubbleSize, Change, DueChange, FailedChange, FailureReason, Lists, LogLevel, OperationId,
-    QueuedChange, SignInFailure, Snapshot, TaskFields, TaskRow, TodayView,
+    QueuedChange, Settings, SignInFailure, Snapshot, TaskFields, TaskRow, TodayView,
 };
 use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Utc};
 use eframe::egui::{
@@ -34,9 +34,10 @@ use crate::panel_view::{
     self, Check, CheckboxLook, FooterStatus, PanelData, PanelInput, PanelState, Surface,
 };
 use crate::picker::{self, PICKER_WIDTH, Picker, PickerContext};
+use crate::settings_view::{SettingsView, SettingsWindow, SignOut};
 use crate::theme::{self, Mode, Palette, Tokens, TypeToken};
 use crate::ui_state::Tab;
-use crate::widgets::{self, Button, Dropdown, Field, Segmented, State, Switch, icon};
+use crate::widgets::{self, Button, Dropdown, Field, Segmented, State, Switch, TextButton, icon};
 use crate::{demo, fonts, stderr_log, tray};
 
 const TITLE: &str = "Bubble for Todoist widget gallery";
@@ -90,6 +91,7 @@ struct Gallery {
     level: LogLevel,
     sign_in: Vec<(&'static str, Dialog)>,
     errors: Vec<(&'static str, Dialog)>,
+    settings: Vec<(&'static str, SettingsView)>,
     panels: Vec<PanelSample>,
     /// The panel samples' data in the current language.
     panel_data: Option<(Locale, Vec<Option<PanelData>>)>,
@@ -129,6 +131,7 @@ impl Gallery {
             level: LogLevel::Info,
             sign_in: sign_in_samples(),
             errors: error_samples(),
+            settings: settings_samples(),
             panels: panel_samples(),
             panel_data: None,
             pickers: [
@@ -210,6 +213,32 @@ impl Gallery {
                 ui.end_row();
             }
         });
+        let text_buttons = [
+            (
+                "Text, danger",
+                TextButton::danger(self.i18n.text(Msg::SettingsSignOut)),
+            ),
+            (
+                "Text",
+                TextButton::text(self.i18n.text(Msg::SettingsOpenLogs)),
+            ),
+        ];
+        state_table(ui, "text-buttons", |ui| {
+            for (index, (name, button)) in text_buttons.into_iter().enumerate() {
+                row_label(ui, name);
+                let size = button.desired_size(ui);
+                ui.push_id(index, |ui| ui.add(button.clone()));
+                for state in [State::REST, State::HOVERED, State::PRESSED, State::FOCUSED] {
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    button.paint(ui, rect, state);
+                }
+                ui.add_enabled_ui(false, |ui| {
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    button.paint(ui, rect, State::REST);
+                });
+                ui.end_row();
+            }
+        });
     }
 
     fn fields(&mut self, ui: &mut Ui) {
@@ -252,6 +281,26 @@ impl Gallery {
                     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                     widgets::paint_field(ui, rect, "Call the plumber", hint, false);
                 });
+                ui.end_row();
+            });
+    }
+
+    fn recorders(&self, ui: &mut Ui) {
+        section(ui, "Hotkey recorder");
+        let size = Vec2::new(theme::HOTKEY_FIELD_WIDTH, theme::FIELD_HEIGHT);
+        let prompt = self.i18n.text(Msg::SettingsRecording);
+        Grid::new("recorders")
+            .spacing([theme::SPACE_8, theme::SPACE_6])
+            .show(ui, |ui| {
+                row_label(ui, "Rest, focus, recording");
+                for (text, recording, state) in [
+                    ("Ctrl+Alt+Space", false, State::REST),
+                    ("Ctrl+Alt+Space", false, State::FOCUSED),
+                    (prompt.as_str(), true, State::REST),
+                ] {
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    widgets::paint_recorder(ui, rect, text, recording, state);
+                }
                 ui.end_row();
             });
     }
@@ -761,6 +810,8 @@ impl Gallery {
         previews(ui, &mut self.sign_in, &self.i18n);
         section(ui, "Error windows");
         previews(ui, &mut self.errors, &self.i18n);
+        section(ui, "Settings window");
+        settings_previews(ui, &mut self.settings, &self.i18n);
     }
 
     fn strings(&self, ui: &mut Ui) {
@@ -793,6 +844,7 @@ impl eframe::App for Gallery {
                     ui.add_space(theme::SPACE_4);
                     self.buttons(ui);
                     self.fields(ui);
+                    self.recorders(ui);
                     self.switches(ui);
                     self.segmented(ui);
                     self.dropdowns(ui);
@@ -913,6 +965,77 @@ fn previews(ui: &mut Ui, dialogs: &mut [(&'static str, Dialog)], i18n: &I18n) {
                     ui.label(theme::TYPE_META.rich(*name, color));
                     ui.add_space(theme::SPACE_4);
                     dialog.preview(ui, i18n, name);
+                });
+                ui.add_space(theme::WINDOW_MARGIN);
+            }
+        });
+    }
+}
+
+/// The settings window's states (lot 9 decision): at rest, recording, a refused hotkey, the sign-out
+/// confirmation and the failures.
+fn settings_samples() -> Vec<(&'static str, SettingsView)> {
+    let rest = SettingsView::new(Settings::default(), "a1b2".to_owned());
+    let with = |change: fn(&mut SettingsView)| {
+        let mut view = rest.clone();
+        change(&mut view);
+        view
+    };
+    vec![
+        ("At rest", rest.clone()),
+        ("Recording a hotkey", with(|view| view.recording = true)),
+        (
+            "Hotkey refused by the OS",
+            with(|view| view.hotkey_taken = Some("Ctrl+Shift+K".to_owned())),
+        ),
+        (
+            "Sign-out confirmation, 3 unsent changes",
+            with(|view| {
+                view.sign_out = SignOut::Confirm;
+                view.unsent = 3;
+            }),
+        ),
+        (
+            "Sign-out confirmation, nothing unsent",
+            with(|view| view.sign_out = SignOut::Confirm),
+        ),
+        (
+            "Settings not saved",
+            with(|view| {
+                view.save_error =
+                    Some("cannot write settings.toml: Access is denied. (os error 5)".to_owned());
+            }),
+        ),
+        (
+            "Start at login and sign-out refused",
+            with(|view| {
+                view.start_at_login_error = Some("Access is denied. (os error 5)".to_owned());
+                view.sign_out =
+                    SignOut::Failed("Platform secure storage failure: locked".to_owned());
+            }),
+        ),
+        (
+            "Demo",
+            with(|view| {
+                view.demo = true;
+                view.logs = false;
+                view.token_tail = "demo".to_owned();
+            }),
+        ),
+    ]
+}
+
+/// Settings window previews, two per row.
+fn settings_previews(ui: &mut Ui, samples: &mut [(&'static str, SettingsView)], i18n: &I18n) {
+    let color = Tokens::of(ui).color.text_muted;
+    let column = Vec2::new(theme::SETTINGS_WIDTH, f32::INFINITY);
+    for pair in samples.chunks_mut(2) {
+        ui.horizontal_top(|ui| {
+            for (name, view) in pair {
+                ui.allocate_ui_with_layout(column, Layout::top_down(Align::Min), |ui| {
+                    ui.label(theme::TYPE_META.rich(*name, color));
+                    ui.add_space(theme::SPACE_4);
+                    SettingsWindow::preview(view, ui, i18n, name);
                 });
                 ui.add_space(theme::WINDOW_MARGIN);
             }
@@ -1568,6 +1691,9 @@ fn tokens_section(ui: &mut Ui) {
         ("tab_bar_height", theme::TAB_BAR_HEIGHT),
         ("footer_height", theme::FOOTER_HEIGHT),
         ("settings_row_height", theme::SETTINGS_ROW_HEIGHT),
+        ("settings_width", theme::SETTINGS_WIDTH),
+        ("hotkey_field_width", theme::HOTKEY_FIELD_WIDTH),
+        ("log_level_width", theme::LOG_LEVEL_WIDTH),
         ("button_height", theme::BUTTON_HEIGHT),
         ("button_height_compact", theme::BUTTON_HEIGHT_COMPACT),
         ("button_padding_x", theme::BUTTON_PADDING_X),

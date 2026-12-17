@@ -25,10 +25,11 @@ const QUIET: Duration = Duration::from_millis(300);
 const BACKOFF_FIRST: Duration = Duration::from_millis(100);
 const BACKOFF_MAX: Duration = Duration::from_millis(400);
 
-/// Records the tokens it stores, or refuses them.
+/// Records the tokens it stores and its deletions, or refuses both.
 #[derive(Default)]
 struct TestVault {
     saved: Mutex<Vec<String>>,
+    deleted: AtomicUsize,
     refuse: bool,
 }
 
@@ -41,6 +42,14 @@ impl TokenVault for TestVault {
             .lock()
             .expect("the test vault lock")
             .push(token.expose().to_owned());
+        Ok(())
+    }
+
+    fn delete(&self) -> Result<(), String> {
+        if self.refuse {
+            return Err("no keyring".to_owned());
+        }
+        self.deleted.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 }
@@ -976,4 +985,91 @@ async fn another_account_moves_the_queue_to_the_failed_list() {
     assert_eq!(lists.failed[0].error, Some(FailureReason::OtherAccount));
     tokio::time::sleep(QUIET).await;
     assert_eq!(sync_requests(&server).await, 1, "nothing is sent");
+}
+
+/// Waits for an event that `test` accepts, skipping the others.
+async fn event_where(running: &Running, mut test: impl FnMut(&Event) -> bool) -> Event {
+    loop {
+        let event = next_event(running).await;
+        if test(&event) {
+            return event;
+        }
+    }
+}
+
+#[tokio::test]
+async fn signing_out_deletes_the_token_and_forgets_the_account_but_not_the_ui_state() {
+    let path = std::env::temp_dir().join(format!(
+        "bubble-core-engine-sign-out-{}.sqlite3",
+        std::process::id()
+    ));
+    let mut store = Store::open(&path).expect("the cache opens");
+    let response: SyncResponse =
+        serde_json::from_value(full_sync_body()).expect("a valid sync response");
+    store
+        .apply_sync(&response, Utc::now(), &[])
+        .expect("the sync applies");
+    store
+        .kv_set("panel_tab", "upcoming")
+        .expect("the kv table writes");
+    let mut running = start_with(
+        store,
+        &closed_address(),
+        Some("stored"),
+        TestVault::default(),
+        LONG_INTERVAL,
+    );
+    send(&running, close("a"));
+    wait_for_snapshot(&mut running, |s| s.queued == 1).await;
+
+    send(&running, Command::SignOut);
+    event_where(&running, |event| *event == Event::SignedOut).await;
+    let snapshot = wait_for_snapshot(&mut running, |s| s.auth == Auth::SignedOut).await;
+    assert_eq!(
+        (snapshot.queued, snapshot.failed, snapshot.badge_count),
+        (0, 0, 0)
+    );
+    assert_eq!(snapshot.last_synced_at, None);
+    assert_eq!(running.vault.deleted.load(Ordering::SeqCst), 1);
+
+    let reader = Store::open(&path).expect("a second connection opens");
+    assert!(reader.user().expect("the user reads").is_none());
+    assert_eq!(reader.queue_counts().expect("the queue reads").queued, 0);
+    assert_eq!(reader.badge_count(Utc::now()).expect("the badge reads"), 0);
+    assert_eq!(
+        reader.kv_get("panel_tab").expect("the kv table reads"),
+        Some("upcoming".to_owned())
+    );
+    drop(reader);
+    drop(running);
+    for suffix in ["", "-wal", "-shm"] {
+        let file = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
+        if file.exists() {
+            std::fs::remove_file(&file).expect("the test cache is removed");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_keyring_that_keeps_the_token_leaves_the_account_as_it_was() {
+    let vault = TestVault {
+        refuse: true,
+        ..TestVault::default()
+    };
+    let mut running = start_with(
+        synced_store(),
+        &closed_address(),
+        Some("stored"),
+        vault,
+        LONG_INTERVAL,
+    );
+    send(&running, close("a"));
+    wait_for_snapshot(&mut running, |s| s.queued == 1).await;
+
+    send(&running, Command::SignOut);
+    let event = event_where(&running, |event| matches!(event, Event::SignOutFailed(_))).await;
+    assert_eq!(event, Event::SignOutFailed("no keyring".to_owned()));
+    let snapshot = running.handle.snapshots.borrow().clone();
+    assert_eq!(snapshot.auth, Auth::SignedIn);
+    assert_eq!(snapshot.queued, 1);
 }

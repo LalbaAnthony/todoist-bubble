@@ -90,6 +90,56 @@ impl Platform {
         })
     }
 
+    /// The active window's bounds when the window manager shows it fullscreen
+    /// (`_NET_WM_STATE_FULLSCREEN`) and it belongs to another process.
+    pub fn fullscreen_candidate(&self) -> Result<Option<PhysRect>, String> {
+        let Some(&active) = self
+            .property32(self.root, self.atom("_NET_ACTIVE_WINDOW")?)?
+            .first()
+        else {
+            return Ok(None);
+        };
+        if active == 0 {
+            return Ok(None);
+        }
+        if self.property32(active, self.atom("_NET_WM_PID")?)?.first() == Some(&std::process::id())
+        {
+            return Ok(None);
+        }
+        let states = self.property32(active, self.atom("_NET_WM_STATE")?)?;
+        if !states.contains(&self.atom("_NET_WM_STATE_FULLSCREEN")?) {
+            return Ok(None);
+        }
+        let geometry = self
+            .conn
+            .get_geometry(active)
+            .map_err(error)?
+            .reply()
+            .map_err(error)?;
+        let origin = self
+            .conn
+            .translate_coordinates(active, self.root, 0, 0)
+            .map_err(error)?
+            .reply()
+            .map_err(error)?;
+        Ok(Some(PhysRect::from_origin_size(
+            origin.dst_x.into(),
+            origin.dst_y.into(),
+            geometry.width.into(),
+            geometry.height.into(),
+        )))
+    }
+
+    /// Whether a Super key is down, which egui does not report: the `Mod4` modifier, Super's in
+    /// the usual keymaps.
+    pub fn super_down(&self) -> bool {
+        self.conn
+            .query_pointer(self.root)
+            .map_err(error)
+            .and_then(|cookie| cookie.reply().map_err(error))
+            .is_ok_and(|reply| reply.mask.contains(KeyButMask::MOD4))
+    }
+
     /// winit ignores the taskbar flag on X11: ask the window manager through `_NET_WM_STATE`.
     pub fn fix_up_own_windows(&self) -> Vec<String> {
         let windows = match self.own_window_ids() {
@@ -102,7 +152,7 @@ impl Platform {
                 continue;
             }
             match self.title(window) {
-                Ok(title) if title == super::KEEPS_TASKBAR_TITLE => {
+                Ok(title) if super::keeps_taskbar(&title) => {
                     self.fixed_windows.borrow_mut().insert(window);
                     lines.push(format!(
                         "window {window:#x} \"{title}\" keeps its taskbar entry"

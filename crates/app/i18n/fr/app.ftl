@@ -225,3 +225,40 @@ tray-tasks-today = { $count ->
 }
 tray-nothing-today = Plus rien pour aujourd'hui
 tray-hotkey-unavailable = Raccourci { $hotkey } indisponible
+menu-settings = Paramètres
+
+## Fenêtre des paramètres (docs/specs.md, section 4.9)
+
+settings-title = Paramètres
+settings-account = Compte
+settings-token = Jeton d'API
+settings-replace = Remplacer
+settings-sign-out = Se déconnecter
+settings-general = Général
+settings-hotkey = Raccourci global
+settings-recording = Appuyez sur un raccourci…
+settings-hotkey-taken = { $hotkey } est déjà utilisé par une autre application.
+settings-start-at-login = Lancer à l'ouverture de session
+settings-show-bubble = Afficher la bulle
+settings-appearance = Apparence
+settings-bubble-size = Taille de la bulle
+settings-theme = Thème
+settings-theme-system = Système
+settings-theme-light = Clair
+settings-theme-dark = Sombre
+settings-language = Langue
+settings-language-system = Système
+settings-language-en = English
+settings-language-fr = Français
+settings-advanced = Avancé
+settings-log-level = Niveau des journaux
+settings-open-logs = Ouvrir le dossier des journaux
+settings-save-failed = Impossible d'enregistrer les paramètres : { $error }
+settings-start-at-login-failed = Impossible de modifier le lancement à l'ouverture de session : { $error }
+settings-sign-out-lost = { $count ->
+    [one] 1 modification non envoyée sera perdue.
+   *[other] { $count } modifications non envoyées seront perdues.
+}
+settings-sign-out-cache = Le cache local sera effacé.
+settings-cancel = Annuler
+settings-sign-out-failed = Impossible de supprimer le jeton du trousseau : { $error }

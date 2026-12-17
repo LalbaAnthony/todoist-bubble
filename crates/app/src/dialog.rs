@@ -1,8 +1,9 @@
 //! The dialog window (docs/specs.md, section 4.11): the first-run sign-in form, or an error with a
-//! Quit button. A borderless window with the app's rounded frame and shadow, its own close button
-//! and drag area, centered in the primary monitor's work area, as wide as `theme::DIALOG_WIDTH`
-//! and as tall as its content. Drawn with the tokens and widgets of docs/design.md, in the
-//! language of the `I18n` it is given.
+//! Quit button, in a `FramedWindow`, which the settings window shares: borderless, with the app's
+//! rounded frame and shadow, its own close button and drag area, centered in a monitor's work
+//! area and as tall as its content. The dialog opens on the primary monitor, as wide as
+//! `theme::DIALOG_WIDTH`. Drawn with the tokens and widgets of docs/design.md, in the language of
+//! the `I18n` it is given.
 
 use std::path::{Path, PathBuf};
 
@@ -27,7 +28,7 @@ pub const INTEGRATIONS_URL: &str = "https://app.todoist.com/app/settings/integra
 
 /// Content height assumed before the first frame measures it.
 const CONTENT_ESTIMATE: f32 = 260.0;
-/// Room for the content while it is measured: more than any dialog needs.
+/// Room for the content while it is measured: more than any framed window needs.
 const MEASURE_HEIGHT: f32 = 4000.0;
 
 pub enum Content {
@@ -44,12 +45,22 @@ pub struct SignInForm {
     pub error: Option<SignInFailure>,
     /// Opened because Todoist refused the stored token: closing the window keeps the app running.
     pub after_refusal: bool,
+    /// Opened by Replace in the settings: the stored token works until a new one passes, and
+    /// closing the window keeps it (lot 9 decision).
+    pub replacing: bool,
 }
 
 impl SignInForm {
     pub fn after_refusal() -> Self {
         Self {
             after_refusal: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn replacing() -> Self {
+        Self {
+            replacing: true,
             ..Self::default()
         }
     }
@@ -156,31 +167,135 @@ pub enum Action {
 
 pub struct Dialog {
     pub content: Content,
-    frames: u32,
-    content_height: f32,
+    window: FramedWindow,
 }
 
 impl Dialog {
     pub fn new(content: Content) -> Self {
         Self {
             content,
+            window: FramedWindow::new(DIALOG_WIDTH, DIALOG_PADDING, Placement::Primary),
+        }
+    }
+
+    /// The window: its size before the content is measured, centered on the primary monitor.
+    pub fn viewport_builder(&mut self, platform: Option<&Platform>) -> ViewportBuilder {
+        self.window
+            .viewport_builder(platform::KEEPS_TASKBAR_TITLE, platform)
+    }
+
+    /// Draws the window into `ui`, which covers it.
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        platform: Option<&Platform>,
+        i18n: &I18n,
+    ) -> Option<Action> {
+        let close_action = self.close_action();
+        let Self { content, window } = self;
+        let output = window.show(ui, platform, &i18n.text(Msg::Close), |ui, first_shown| {
+            content_ui(content, ui, i18n, first_shown)
+        });
+        if output.close {
+            return Some(close_action);
+        }
+        output.inner.flatten()
+    }
+
+    /// Draws the window's frame and content at the cursor of `ui`, as the gallery shows it.
+    /// Actions are ignored. `id_salt` tells the previews of one `Ui` apart.
+    pub fn preview(&mut self, ui: &mut egui::Ui, i18n: &I18n, id_salt: &str) {
+        FramedWindow::preview(
+            DIALOG_WIDTH,
+            DIALOG_PADDING,
+            ui,
+            &i18n.text(Msg::Close),
+            id_salt,
+            |ui| {
+                content_ui(&mut self.content, ui, i18n, false);
+            },
+        );
+    }
+
+    fn close_action(&self) -> Action {
+        match &self.content {
+            Content::SignIn(form) if form.after_refusal || form.replacing => Action::Dismiss,
+            _ => Action::Quit,
+        }
+    }
+}
+
+fn content_ui(
+    content: &mut Content,
+    ui: &mut egui::Ui,
+    i18n: &I18n,
+    focus_field: bool,
+) -> Option<Action> {
+    match content {
+        Content::SignIn(form) => sign_in_ui(ui, form, i18n, focus_field),
+        Content::Error(text) => error_ui(ui, text, i18n),
+    }
+}
+
+/// Where a framed window opens: centered in a monitor's work area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// The primary monitor: the first-run and error windows.
+    Primary,
+    /// The monitor under the pointer when the window opens: the settings window.
+    Pointer,
+}
+
+/// What a frame of a framed window gives back.
+pub struct FrameOutput<R> {
+    /// What the content returned; `None` while the first frame measures it.
+    pub inner: Option<R>,
+    /// The close button or the OS asked to close the window: its owner decides.
+    pub close: bool,
+}
+
+/// A borderless window with the app's rounded frame and shadow, its own close button and drag
+/// area, `width` wide and as tall as its content, which sits `padding` inside the frame. It opens
+/// centered in the work area of the monitor its placement names, and cannot be resized.
+pub struct FramedWindow {
+    width: f32,
+    padding: f32,
+    placement: Placement,
+    /// The work area and scale chosen when the window opened.
+    work_area: Option<(PhysRect, f32)>,
+    frames: u32,
+    content_height: f32,
+}
+
+impl FramedWindow {
+    pub fn new(width: f32, padding: f32, placement: Placement) -> Self {
+        Self {
+            width,
+            padding,
+            placement,
+            work_area: None,
             frames: 0,
             content_height: CONTENT_ESTIMATE,
         }
     }
 
-    /// The window: its size before the content is measured, centered on the primary monitor.
-    pub fn viewport_builder(platform: Option<&Platform>) -> ViewportBuilder {
-        let size = window_size(CONTENT_ESTIMATE);
+    /// The window: its size before the content is measured, centered on its monitor.
+    pub fn viewport_builder(
+        &mut self,
+        title: &str,
+        platform: Option<&Platform>,
+    ) -> ViewportBuilder {
+        let size = self.window_size(CONTENT_ESTIMATE);
         let builder = ViewportBuilder::default()
-            .with_title(platform::KEEPS_TASKBAR_TITLE)
+            .with_title(title)
             .with_inner_size(size)
             .with_decorations(false)
             .with_transparent(true)
             .with_resizable(false)
             .with_taskbar(true)
             .with_active(true);
-        match primary_work_area(platform) {
+        self.work_area = work_area(platform, self.placement);
+        match self.work_area {
             Some((work_area, scale)) => {
                 let origin = geometry::centered_origin(work_area, to_phys_size(size, scale));
                 builder.with_position(to_points(origin, scale))
@@ -189,14 +304,16 @@ impl Dialog {
         }
     }
 
-    /// Draws the window into `ui`, which covers it. The first frame draws nothing: it fixes the
+    /// Draws the window into `ui`, which covers it; `content` draws what the frame holds and gets
+    /// whether the window shows for the first time. The first frame draws nothing: it fixes the
     /// window up, measures the content, then sizes and centers the window.
-    pub fn ui(
+    pub fn show<R>(
         &mut self,
         ui: &mut egui::Ui,
         platform: Option<&Platform>,
-        i18n: &I18n,
-    ) -> Option<Action> {
+        close_label: &str,
+        mut content: impl FnMut(&mut egui::Ui, bool) -> R,
+    ) -> FrameOutput<R> {
         let ctx = ui.ctx().clone();
         self.frames += 1;
         let (ppp, close_requested) = ctx.input(|input| {
@@ -209,35 +326,41 @@ impl Dialog {
 
         let frame = Rect::from_min_size(
             ui.max_rect().min + Vec2::splat(WINDOW_MARGIN),
-            Vec2::new(DIALOG_WIDTH, self.content_height + 2.0 * DIALOG_PADDING),
+            Vec2::new(self.width, self.content_height + 2.0 * self.padding),
         );
-        let content = content_rect(frame.min);
+        let content_rect = self.content_rect(frame.min);
 
         if self.frames == 1 {
             if let Some(platform) = platform {
                 for line in platform.fix_up_own_windows() {
-                    debug!("dialog window: {line}");
+                    debug!("framed window: {line}");
                 }
             }
             self.content_height = ui
                 .scope_builder(
                     UiBuilder::new()
-                        .id_salt("dialog-measure")
-                        .max_rect(content)
+                        .id_salt("framed-measure")
+                        .max_rect(content_rect)
                         .layout(content_layout())
                         .invisible(),
-                    |ui| self.content_ui(ui, i18n, false),
+                    |ui| spaced(ui, |ui| content(ui, false)),
                 )
                 .response
                 .rect
                 .height();
-            self.place(&ctx, platform, ppp);
+            self.place(&ctx, ppp);
             ctx.request_repaint();
-            return None;
+            return FrameOutput {
+                inner: None,
+                close: false,
+            };
         }
         // The caller acts on it: a child window stays open while it is shown, the root closes.
         if close_requested {
-            return Some(self.close_action());
+            return FrameOutput {
+                inner: None,
+                close: true,
+            };
         }
         let first_shown = self.frames == 2;
         if first_shown {
@@ -246,34 +369,42 @@ impl Dialog {
 
         paint_window_frame(ui.painter(), frame, Tokens::of(ui));
         // Added first, so every widget drawn over it wins the pointer.
-        let drag = ui.interact(frame, ui.make_persistent_id("dialog-drag"), Sense::drag());
+        let drag = ui.interact(frame, ui.make_persistent_id("framed-drag"), Sense::drag());
         if drag.drag_started() {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
 
         let inner = ui.scope_builder(
             UiBuilder::new()
-                .id_salt("dialog-content")
-                .max_rect(content)
+                .id_salt("framed-content")
+                .max_rect(content_rect)
                 .layout(content_layout()),
-            |ui| self.content_ui(ui, i18n, first_shown),
+            |ui| spaced(ui, |ui| content(ui, first_shown)),
         );
-        let mut action = inner.inner;
         let height = inner.response.rect.height();
         if (height - self.content_height).abs() > 0.5 {
             self.content_height = height;
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(window_size(height)));
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(self.window_size(height)));
         }
 
-        if widgets::close_button(ui, close_button_rect(frame), &i18n.text(Msg::Close)).clicked() {
-            action = Some(self.close_action());
+        let close = widgets::close_button(ui, self.close_button_rect(frame), close_label).clicked();
+        FrameOutput {
+            inner: Some(inner.inner),
+            close,
         }
-        action
     }
 
-    /// Draws the window's frame and content at the cursor of `ui`, as the gallery shows it.
-    /// Actions are ignored. `id_salt` tells the previews of one `Ui` apart.
-    pub fn preview(&mut self, ui: &mut egui::Ui, i18n: &I18n, id_salt: &str) {
+    /// Draws a window of this frame at the cursor of `ui`, as the gallery shows it. `id_salt`
+    /// tells the previews of one `Ui` apart.
+    pub fn preview(
+        width: f32,
+        padding: f32,
+        ui: &mut egui::Ui,
+        close_label: &str,
+        id_salt: &str,
+        content: impl FnOnce(&mut egui::Ui),
+    ) {
+        let window = Self::new(width, padding, Placement::Primary);
         let tokens = Tokens::of(ui);
         let origin = ui.cursor().min;
         let painter = ui.painter().clone();
@@ -285,13 +416,13 @@ impl Dialog {
         let InnerResponse { response, .. } = ui.scope_builder(
             UiBuilder::new()
                 .id_salt(id_salt)
-                .max_rect(content_rect(origin))
+                .max_rect(window.content_rect(origin))
                 .layout(content_layout()),
-            |ui| self.content_ui(ui, i18n, false),
+            |ui| spaced(ui, content),
         );
         let frame = Rect::from_min_size(
             origin,
-            Vec2::new(DIALOG_WIDTH, response.rect.height() + 2.0 * DIALOG_PADDING),
+            Vec2::new(width, response.rect.height() + 2.0 * padding),
         );
         let corner = CornerRadius::same(RADIUS_WINDOW);
         for (index, shadow) in background.into_iter().zip(tokens.shadow.window) {
@@ -307,7 +438,7 @@ impl Dialog {
                 StrokeKind::Inside,
             ),
         );
-        widgets::close_button(ui, close_button_rect(frame), &i18n.text(Msg::Close));
+        widgets::close_button(ui, window.close_button_rect(frame), close_label);
         // Moves the cursor below the frame.
         ui.allocate_rect(
             Rect::from_min_max(
@@ -318,30 +449,46 @@ impl Dialog {
         );
     }
 
-    fn close_action(&self) -> Action {
-        match &self.content {
-            Content::SignIn(form) if form.after_refusal => Action::Dismiss,
-            _ => Action::Quit,
-        }
-    }
-
-    fn place(&self, ctx: &egui::Context, platform: Option<&Platform>, ppp: f32) {
-        let size = window_size(self.content_height);
+    fn place(&self, ctx: &egui::Context, ppp: f32) {
+        let size = self.window_size(self.content_height);
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
-        if let Some((work_area, _)) = primary_work_area(platform) {
+        if let Some((work_area, _)) = self.work_area {
             let origin = geometry::centered_origin(work_area, to_phys_size(size, ppp));
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(to_points(origin, ppp)));
         }
     }
 
-    fn content_ui(&mut self, ui: &mut egui::Ui, i18n: &I18n, focus_field: bool) -> Option<Action> {
-        // Spaces come from the tokens only.
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
-        match &mut self.content {
-            Content::SignIn(form) => sign_in_ui(ui, form, i18n, focus_field),
-            Content::Error(text) => error_ui(ui, text, i18n),
-        }
+    /// The content area of a frame whose top-left corner is `origin`, as tall as any content.
+    fn content_rect(&self, origin: Pos2) -> Rect {
+        Rect::from_min_size(
+            origin + Vec2::splat(self.padding),
+            Vec2::new(self.width - 2.0 * self.padding, MEASURE_HEIGHT),
+        )
     }
+
+    /// The close button, in the frame's top-right corner, half the padding from its edges.
+    fn close_button_rect(&self, frame: Rect) -> Rect {
+        Rect::from_min_size(
+            Pos2::new(
+                frame.right() - self.padding / 2.0 - CLOSE_BUTTON_SIZE,
+                frame.top() + self.padding / 2.0,
+            ),
+            Vec2::splat(CLOSE_BUTTON_SIZE),
+        )
+    }
+
+    fn window_size(&self, content_height: f32) -> Vec2 {
+        Vec2::new(
+            self.width + 2.0 * WINDOW_MARGIN,
+            content_height + 2.0 * (self.padding + WINDOW_MARGIN),
+        )
+    }
+}
+
+/// The content of a framed window: top to bottom, left-aligned, spaced by the tokens only.
+fn spaced<R>(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    content(ui)
 }
 
 fn sign_in_ui(
@@ -446,50 +593,37 @@ fn paint_frame(painter: &egui::Painter, frame: Rect, tokens: &Tokens, shadows: &
     );
 }
 
-/// The content area of a frame whose top-left corner is `origin`, as tall as any content.
 /// Top to bottom, left-aligned, whatever the layout of the `Ui` the window is drawn in.
 fn content_layout() -> Layout {
     Layout::top_down(Align::Min)
 }
 
-fn content_rect(origin: Pos2) -> Rect {
-    Rect::from_min_size(
-        origin + Vec2::splat(DIALOG_PADDING),
-        Vec2::new(DIALOG_WIDTH - 2.0 * DIALOG_PADDING, MEASURE_HEIGHT),
-    )
-}
-
-/// The close button, in the frame's top-right corner, half the padding from its edges.
-fn close_button_rect(frame: Rect) -> Rect {
-    Rect::from_min_size(
-        Pos2::new(
-            frame.right() - DIALOG_PADDING / 2.0 - CLOSE_BUTTON_SIZE,
-            frame.top() + DIALOG_PADDING / 2.0,
-        ),
-        Vec2::splat(CLOSE_BUTTON_SIZE),
-    )
-}
-
-fn window_size(content_height: f32) -> Vec2 {
-    Vec2::new(
-        DIALOG_WIDTH + 2.0 * WINDOW_MARGIN,
-        content_height + 2.0 * (DIALOG_PADDING + WINDOW_MARGIN),
-    )
-}
-
-/// The primary monitor's work area and scale, in physical pixels.
-fn primary_work_area(platform: Option<&Platform>) -> Option<(PhysRect, f32)> {
-    let monitors = match platform?.monitors() {
+/// The work area and scale of the monitor `placement` names, in physical pixels.
+fn work_area(platform: Option<&Platform>, placement: Placement) -> Option<(PhysRect, f32)> {
+    let platform = platform?;
+    let monitors = match platform.monitors() {
         Ok(monitors) => monitors,
         Err(err) => {
-            warn!("the dialog window is not centered: {err}");
+            warn!("the window is not centered: {err}");
             return None;
         }
     };
-    let monitor = monitors
-        .iter()
-        .find(|monitor| monitor.primary)
-        .or(monitors.first())?;
+    let primary = || {
+        monitors
+            .iter()
+            .find(|monitor| monitor.primary)
+            .or(monitors.first())
+    };
+    let monitor = match placement {
+        Placement::Primary => primary(),
+        Placement::Pointer => match platform.pointer() {
+            Ok(pointer) => geometry::monitor_for_point(&monitors, pointer.x, pointer.y),
+            Err(err) => {
+                warn!("pointer unknown, the window opens on the primary monitor: {err}");
+                primary()
+            }
+        },
+    }?;
     Some((monitor.work_area, monitor.scale.unwrap_or(1.0)))
 }
 

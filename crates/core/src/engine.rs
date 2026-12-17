@@ -39,6 +39,8 @@ pub trait TokenVault: Send + Sync + 'static {
     /// Stores the token. Blocking: the engine calls it on a blocking thread. The error is shown
     /// to the user.
     fn save(&self, token: &ApiToken) -> Result<(), String>;
+    /// Deletes the stored token; no token stored is not an error. Blocking, as `save`.
+    fn delete(&self) -> Result<(), String>;
 }
 
 /// What the UI asks of the engine.
@@ -69,6 +71,9 @@ pub enum Command {
     Retry(OperationId),
     /// Drop a failed change, with the other failed changes of its task.
     Discard(OperationId),
+    /// Delete the token from the keyring, then clear the cache and the queue, the UI state in
+    /// `kv` excepted. Runs once the request in flight ends.
+    SignOut,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +117,10 @@ pub enum Event {
     TokenNotSaved(String),
     /// Todoist refused the stored token during a background sync or a replay.
     AuthenticationLost,
+    /// The token is deleted and the cache and the queue are cleared.
+    SignedOut,
+    /// The keyring kept the token: nothing changed. The message says why.
+    SignOutFailed(String),
     /// Both tabs, the pending tasks and the failed changes, read from the cache: after
     /// `SendLists`, `WatchLists(true)`, and each sync and change while the lists are watched.
     Lists(Arc<Lists>),
@@ -184,6 +193,7 @@ enum JobDone {
         result: Result<WithRaw<Item>, todoist_api::Error>,
     },
     SignIn(Result<(Client, SyncResponse), SignInError>),
+    SignOut(Result<(), String>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -216,6 +226,8 @@ pub struct Engine {
     job: Option<Job>,
     /// A token to check once the request in flight ends.
     pending_sign_in: Option<ApiToken>,
+    /// A sign-out to run once the request in flight ends.
+    pending_sign_out: bool,
     /// The state to go back to when the token being checked fails.
     auth_before_sign_in: Auth,
     /// When the next background read sync is due.
@@ -278,6 +290,7 @@ impl Engine {
             not_before: None,
             job: None,
             pending_sign_in: None,
+            pending_sign_out: false,
             auth_before_sign_in: auth,
             next_sync: None,
             replay_at,
@@ -337,12 +350,19 @@ impl Engine {
             Command::Close(task) => self.enqueue(Change::Close(task)),
             Command::Retry(id) => self.retry(id),
             Command::Discard(id) => self.discard(id),
+            Command::SignOut => self.pending_sign_out = true,
         }
     }
 
-    /// Starts the request that is due, if any: a pending sign-in, then the replay of the queue,
-    /// then a read sync.
+    /// Starts the request that is due, if any: a pending sign-out, a pending sign-in, then the
+    /// replay of the queue, then a read sync.
     fn start_job(&mut self) {
+        if self.pending_sign_out {
+            self.pending_sign_out = false;
+            self.pending_sign_in = None;
+            self.start_sign_out();
+            return;
+        }
         if let Some(token) = self.pending_sign_in.take() {
             self.start_sign_in(token);
             return;
@@ -481,6 +501,7 @@ impl Engine {
                 self.after_replay(outcome);
             }
             JobDone::SignIn(result) => self.finish_sign_in(result),
+            JobDone::SignOut(result) => self.finish_sign_out(result),
         }
         self.refresh();
     }
@@ -524,6 +545,52 @@ impl Engine {
         self.next_sync = Some(Instant::now() + self.config.sync_interval);
         self.backoff.reset();
         self.replay_at = Some(Instant::now());
+    }
+
+    fn start_sign_out(&mut self) {
+        info!("signing out: deleting the token from the keyring");
+        let vault = Arc::clone(&self.vault);
+        self.job = Some(Box::pin(async move {
+            let deleted = tokio::task::spawn_blocking(move || vault.delete())
+                .await
+                .unwrap_or_else(|err| Err(format!("the keyring task failed: {err}")));
+            JobDone::SignOut(deleted)
+        }));
+    }
+
+    /// Once the token is deleted, forgets the account: the cache, the queue and the client.
+    /// When the keyring kept the token, nothing changes.
+    fn finish_sign_out(&mut self, result: Result<(), String>) {
+        if let Err(err) = result {
+            error!("sign-out failed, the keyring kept the token: {err}");
+            self.send(Event::SignOutFailed(err));
+            return;
+        }
+        if let Err(err) = self.store.clear_account() {
+            error!("the token is deleted, but the cache cannot be cleared: {err}");
+        }
+        info!("signed out: the token is deleted, the cache and the queue are cleared");
+        self.client = None;
+        self.logged_error = None;
+        self.not_before = None;
+        self.sync_wanted = false;
+        self.next_sync = None;
+        self.replay_at = None;
+        self.backoff.reset();
+        self.auth_before_sign_in = Auth::SignedOut;
+        self.publish(|snapshot| {
+            *snapshot = Snapshot {
+                auth: Auth::SignedOut,
+                syncing: false,
+                offline: false,
+                last_synced_at: None,
+                last_error: None,
+                badge_count: 0,
+                queued: 0,
+                failed: 0,
+            };
+        });
+        self.send(Event::SignedOut);
     }
 
     /// Applies the full sync of a sign-in. When the token belongs to another account than the

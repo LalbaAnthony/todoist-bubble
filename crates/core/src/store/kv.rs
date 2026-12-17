@@ -22,3 +22,17 @@ impl Store {
         Ok(())
     }
 }
+
+impl Store {
+    /// Forgets the Todoist account at sign-out: the synced data, the sync token, the queue and the
+    /// id map. The UI state in `kv` stays (lot 9 decision).
+    pub fn clear_account(&mut self) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute_batch(
+            "DELETE FROM items; DELETE FROM projects; DELETE FROM labels; DELETE FROM user;
+             DELETE FROM sync_state; DELETE FROM operations; DELETE FROM id_map;",
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}

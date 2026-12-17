@@ -132,6 +132,22 @@ pub fn saved_disc_origin(work_area: PhysRect, offset: (i32, i32), size: i32) -> 
     (left, top)
 }
 
+/// The disc's top-left corner once its side changes to `size` (lot 9 decision): it keeps the left or
+/// right edge on the side of the work area it is on, and its center height, inside the work area.
+pub fn resized_disc_origin(work_area: PhysRect, disc: PhysRect, size: i32) -> (i32, i32) {
+    let (disc_center_x, disc_center_y) = disc.center();
+    let (work_center_x, _) = work_area.center();
+    let left = if disc_center_x < work_center_x {
+        disc.left
+    } else {
+        disc.right - size
+    };
+    let left = left.clamp(work_area.left, (work_area.right - size).max(work_area.left));
+    let top = (disc_center_y - size / 2)
+        .clamp(work_area.top, (work_area.bottom - size).max(work_area.top));
+    (left, top)
+}
+
 /// The bottom-right corner of the work area, for a disc of `size` without a saved position.
 pub fn bottom_right_disc_origin(work_area: PhysRect, size: i32) -> (i32, i32) {
     (work_area.right - size, work_area.bottom - size)
@@ -171,6 +187,14 @@ pub fn centered_origin(work_area: PhysRect, size: (i32, i32)) -> (i32, i32) {
     let left = work_area.left + (work_area.width() - size.0) / 2;
     let top = work_area.top + (work_area.height() - size.1) / 2;
     (left.max(work_area.left), top.max(work_area.top))
+}
+
+/// Whether `window` covers the whole of `monitor`, as a fullscreen window does.
+pub fn covers(window: PhysRect, monitor: PhysRect) -> bool {
+    window.left <= monitor.left
+        && window.top <= monitor.top
+        && window.right >= monitor.right
+        && window.bottom >= monitor.bottom
 }
 
 /// The work area's corner nearest the point: whether it is on the right, whether at the bottom.
@@ -368,6 +392,54 @@ mod tests {
             menu_origin(WORK, 100, 1035, (200, 1100)),
             (100, 0),
             "taller than the work area: kept at its top"
+        );
+    }
+}
+
+#[cfg(test)]
+mod cover_tests {
+    use super::*;
+
+    #[test]
+    fn a_window_covers_a_monitor_only_whole() {
+        let monitor = PhysRect::from_origin_size(1920, 0, 2560, 1440);
+        assert!(covers(monitor, monitor));
+        assert!(covers(
+            PhysRect::from_origin_size(1910, -10, 2580, 1460),
+            monitor
+        ));
+        let maximized = PhysRect::from_origin_size(1920, 0, 2560, 1392);
+        assert!(!covers(maximized, monitor));
+        assert!(!covers(
+            PhysRect::from_origin_size(0, 0, 1920, 1080),
+            monitor
+        ));
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::*;
+
+    #[test]
+    fn a_resized_disc_keeps_its_edge_and_center_height() {
+        let work_area = PhysRect::from_origin_size(0, 0, 1920, 1040);
+        let on_the_left = PhysRect::from_origin_size(0, 500, 52, 52);
+        assert_eq!(resized_disc_origin(work_area, on_the_left, 64), (0, 494));
+        let on_the_right = PhysRect::from_origin_size(1868, 500, 52, 52);
+        assert_eq!(
+            resized_disc_origin(work_area, on_the_right, 40),
+            (1880, 506)
+        );
+    }
+
+    #[test]
+    fn a_resized_disc_stays_in_the_work_area() {
+        let work_area = PhysRect::from_origin_size(0, 0, 1920, 1040);
+        let in_the_corner = PhysRect::from_origin_size(1868, 988, 52, 52);
+        assert_eq!(
+            resized_disc_origin(work_area, in_the_corner, 64),
+            (1856, 976)
         );
     }
 }

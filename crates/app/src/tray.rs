@@ -7,13 +7,13 @@
 
 use std::collections::HashMap;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use bubble_core::{Auth, Snapshot};
 use fluent_bundle::FluentArgs;
 use tracing::{debug, info, warn};
 use tray_icon::menu::accelerator::Accelerator;
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::bubble::StatusMark;
@@ -95,8 +95,12 @@ impl TrayLook {
     }
 }
 
+/// What each item of the menu does, read by the menu event handler.
+type Actions = Arc<Mutex<HashMap<MenuId, MenuAction>>>;
+
 pub struct Tray {
     icon: TrayIcon,
+    actions: Actions,
     show_bubble: CheckMenuItem,
     mode: Mode,
     size: u32,
@@ -105,49 +109,16 @@ pub struct Tray {
 
 impl Tray {
     /// Creates the icon with the menu `entries`; `on_event` runs for each click and menu choice:
-    /// on the main thread on Windows, on tray-icon's threads on Linux. Call it once per process,
-    /// on the main thread, once the event loop runs.
+    /// on the main thread on Windows, on tray-icon's threads on Linux. Call it on the main thread,
+    /// once the event loop runs.
     pub fn new(
         entries: &[MenuEntry],
         look: TrayLook,
         mode: Mode,
         on_event: impl Fn(TrayEvent) + Send + Sync + 'static,
     ) -> Result<Self, String> {
-        let menu = Menu::new();
-        let mut actions = HashMap::new();
-        let mut show_bubble = None;
-        for entry in entries {
-            match entry {
-                MenuEntry::Item {
-                    action,
-                    label,
-                    shortcut,
-                    checked: Some(checked),
-                } => {
-                    let item = CheckMenuItem::new(label, true, *checked, shortcut_of(shortcut));
-                    actions.insert(item.id().clone(), *action);
-                    menu.append(&item).map_err(|err| err.to_string())?;
-                    if *action == MenuAction::ShowBubble {
-                        show_bubble = Some(item);
-                    }
-                }
-                MenuEntry::Item {
-                    action,
-                    label,
-                    shortcut,
-                    checked: None,
-                } => {
-                    let item = MenuItem::new(label, true, shortcut_of(shortcut));
-                    actions.insert(item.id().clone(), *action);
-                    menu.append(&item).map_err(|err| err.to_string())?;
-                }
-                MenuEntry::Separator => menu
-                    .append(&PredefinedMenuItem::separator())
-                    .map_err(|err| err.to_string())?,
-            }
-        }
-        let show_bubble =
-            show_bubble.ok_or_else(|| "the menu has no Show bubble item".to_owned())?;
+        let (menu, actions, show_bubble) = build_menu(entries)?;
+        let actions = Arc::new(Mutex::new(actions));
 
         let on_event = Arc::new(on_event);
         let on_click = Arc::clone(&on_event);
@@ -161,9 +132,11 @@ impl Tray {
                 on_click(TrayEvent::Click);
             }
         }));
+        let menu_actions = Arc::clone(&actions);
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-            match actions.get(event.id()) {
-                Some(action) => on_event(TrayEvent::Menu(*action)),
+            let action = lock(&menu_actions).get(event.id()).copied();
+            match action {
+                Some(action) => on_event(TrayEvent::Menu(action)),
                 None => debug!("unknown tray menu item {:?}", event.id()),
             }
         })));
@@ -181,6 +154,7 @@ impl Tray {
         info!("tray icon shown, {size} px");
         Ok(Self {
             icon,
+            actions,
             show_bubble,
             mode,
             size,
@@ -194,14 +168,7 @@ impl Tray {
             return;
         }
         if look.status != self.look.status {
-            match icon(look.status, self.mode, self.size) {
-                Ok(icon) => {
-                    if let Err(err) = self.icon.set_icon(Some(icon)) {
-                        warn!("the tray icon cannot change: {err}");
-                    }
-                }
-                Err(err) => warn!("the tray icon cannot change: {err}"),
-            }
+            self.draw(look.status);
         }
         if look.lines != self.look.lines
             && let Err(err) = self.icon.set_tooltip(Some(tooltip_of(&look)))
@@ -211,10 +178,91 @@ impl Tray {
         self.look = look;
     }
 
+    /// Draws the icon in the colors of `mode`, the theme just chosen.
+    pub fn set_mode(&mut self, mode: Mode) {
+        if mode != self.mode {
+            self.mode = mode;
+            self.draw(self.look.status);
+        }
+    }
+
+    /// Replaces the menu: another language, or another hotkey for Quick add.
+    pub fn set_menu(&mut self, entries: &[MenuEntry]) {
+        match build_menu(entries) {
+            Ok((menu, actions, show_bubble)) => {
+                *lock(&self.actions) = actions;
+                self.icon.set_menu(Some(Box::new(menu)));
+                self.show_bubble = show_bubble;
+            }
+            Err(err) => warn!("the tray menu cannot change: {err}"),
+        }
+    }
+
     /// Ticks or unticks Show bubble.
     pub fn set_show_bubble(&self, on: bool) {
         self.show_bubble.set_checked(on);
     }
+
+    fn draw(&self, status: Option<StatusMark>) {
+        match icon(status, self.mode, self.size) {
+            Ok(icon) => {
+                if let Err(err) = self.icon.set_icon(Some(icon)) {
+                    warn!("the tray icon cannot change: {err}");
+                }
+            }
+            Err(err) => warn!("the tray icon cannot change: {err}"),
+        }
+    }
+}
+
+/// The native menu of `entries`, what each item does, and its Show bubble item.
+fn build_menu(
+    entries: &[MenuEntry],
+) -> Result<(Menu, HashMap<MenuId, MenuAction>, CheckMenuItem), String> {
+    let menu = Menu::new();
+    let mut actions = HashMap::new();
+    let mut show_bubble = None;
+    for entry in entries {
+        match entry {
+            MenuEntry::Item {
+                action,
+                label,
+                shortcut,
+                checked: Some(checked),
+            } => {
+                let item = CheckMenuItem::new(label, true, *checked, shortcut_of(shortcut));
+                actions.insert(item.id().clone(), *action);
+                menu.append(&item).map_err(|err| err.to_string())?;
+                if *action == MenuAction::ShowBubble {
+                    show_bubble = Some(item);
+                }
+            }
+            MenuEntry::Item {
+                action,
+                label,
+                shortcut,
+                checked: None,
+            } => {
+                let item = MenuItem::new(label, true, shortcut_of(shortcut));
+                actions.insert(item.id().clone(), *action);
+                menu.append(&item).map_err(|err| err.to_string())?;
+            }
+            MenuEntry::Separator => menu
+                .append(&PredefinedMenuItem::separator())
+                .map_err(|err| err.to_string())?,
+        }
+    }
+    let show_bubble = show_bubble.ok_or_else(|| "the menu has no Show bubble item".to_owned())?;
+    Ok((menu, actions, show_bubble))
+}
+
+/// A panic while the lock was held already reached the log: the map is used as it is.
+fn lock(
+    actions: &Mutex<HashMap<MenuId, MenuAction>>,
+) -> MutexGuard<'_, HashMap<MenuId, MenuAction>> {
+    actions
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The tooltip: on Linux the title is the item's own, the lines its description.

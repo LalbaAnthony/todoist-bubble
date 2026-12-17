@@ -1,7 +1,7 @@
 //! The panel's content (docs/specs.md, sections 4.3 and 4.5 to 4.12; docs/design.md,
 //! Components): the quick-add input, the tabs, the lists with the Pending section, the checkboxes
 //! and the row editor, the failed changes list, and the footer, drawn in the visible frame of the
-//! panel window. The settings button comes with its lot.
+//! panel window.
 
 use std::f32::consts::TAU;
 use std::sync::Arc;
@@ -464,6 +464,8 @@ pub struct PanelOutput {
     pub discard: Option<OperationId>,
     /// `Esc` closed a list, the editor or the failed changes list: the panel stays open.
     pub escape_handled: bool,
+    /// The settings button was clicked.
+    pub settings: bool,
 }
 
 /// What the panel keeps from frame to frame and between openings, its data aside.
@@ -658,9 +660,12 @@ pub fn show(
         &mut output,
     );
     let entry_focused = keyboard.zone == Some(Zone::FailedEntry);
-    if footer_ui(ui, footer_rect, input.footer, entry, entry_focused, i18n) {
+    let (failed_clicked, settings_clicked) =
+        footer_ui(ui, footer_rect, input.footer, entry, entry_focused, i18n);
+    if failed_clicked {
         state.failed_open = true;
     }
+    output.settings = settings_clicked;
     if state.failed_open
         && let Some(data) = input.data
     {
@@ -1193,8 +1198,9 @@ fn tab_bar(
     changed
 }
 
-/// The footer: the sync status, and the failed changes entry when `failed` is given; returns
-/// whether the entry was clicked. `entry_focused`: the keyboard is on the entry.
+/// The footer: the sync status, the failed changes entry when `failed` is given, and the settings
+/// button at the right end; returns whether the entry and the settings button were clicked.
+/// `entry_focused`: the keyboard is on the entry.
 fn footer_ui(
     ui: &mut Ui,
     rect: Rect,
@@ -1202,22 +1208,66 @@ fn footer_ui(
     failed: Option<usize>,
     entry_focused: bool,
     i18n: &I18n,
-) -> bool {
-    let entry = failed.map(|count| failed_entry_ui(ui, rect, count, entry_focused, i18n));
+) -> (bool, bool) {
+    let settings = settings_button_ui(ui, rect, i18n);
+    let entry_right = settings.rect.left() - SPACE_1;
+    let entry =
+        failed.map(|count| failed_entry_ui(ui, rect, entry_right, count, entry_focused, i18n));
     let room_right = entry
         .as_ref()
-        .map_or(rect.right() - SPACE_7, |(response, _)| {
+        .map_or(settings.rect.left() - SPACE_4, |(response, _)| {
             response.rect.left() - SPACE_4
         });
     paint_footer_status(ui, rect, status, room_right, i18n);
-    entry.is_some_and(|(response, _)| response.clicked())
+    (
+        entry.is_some_and(|(response, _)| response.clicked()),
+        settings.clicked(),
+    )
 }
 
-/// The "N failed changes" entry at the footer's right end; returns it with its label.
+/// The settings button at the footer's right end: a 14 px `SlidersHorizontal` in `text_muted`,
+/// `surface_sunken` with `radius_control` on hover.
+fn settings_button_ui(ui: &mut Ui, footer: Rect, i18n: &I18n) -> Response {
+    let tokens = Tokens::of(ui);
+    let rect = Rect::from_min_size(
+        Pos2::new(
+            footer.right() - SPACE_3 - FOOTER_BUTTON_HEIGHT,
+            footer.center().y - FOOTER_BUTTON_HEIGHT / 2.0,
+        ),
+        Vec2::splat(FOOTER_BUTTON_HEIGHT),
+    );
+    let response = ui.interact(rect, Id::unique("footer-settings"), Sense::click());
+    let label = i18n.text(Msg::SettingsTitle);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &label));
+    let state = State::of(&response);
+    let painter = ui.painter();
+    if state.hovered {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(RADIUS_CONTROL),
+            tokens.color.surface_sunken,
+        );
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    widgets::paint_icon(
+        painter,
+        rect.center(),
+        icon::SLIDERS_HORIZONTAL,
+        ICON_SIZE_FOOTER,
+        tokens.color.text_muted,
+    );
+    if state.focused {
+        widgets::paint_focus_ring(painter, rect, RADIUS_CONTROL, tokens);
+    }
+    response
+}
+
+/// The "N failed changes" entry, its right edge at `right`; returns it with its label.
 /// `focused`: the keyboard navigation is on it.
 fn failed_entry_ui(
     ui: &mut Ui,
     footer: Rect,
+    right: f32,
     count: usize,
     focused: bool,
     i18n: &I18n,
@@ -1233,7 +1283,7 @@ fn failed_entry_ui(
     let width = SPACE_4 + ICON_SIZE_FOOTER + SPACE_2 + galley.size().x + SPACE_4;
     let rect = Rect::from_min_size(
         Pos2::new(
-            footer.right() - SPACE_3 - width,
+            right - width,
             footer.center().y - FOOTER_BUTTON_HEIGHT / 2.0,
         ),
         Vec2::new(width, FOOTER_BUTTON_HEIGHT),

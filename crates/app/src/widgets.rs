@@ -1,5 +1,6 @@
-//! The shared widgets of docs/design.md, Components: buttons, field, switch, segmented control,
-//! dropdown, window close button, link and the text styles of the windows. They draw with the
+//! The shared widgets of docs/design.md, Components: buttons, text buttons, field, hotkey recorder,
+//! switch, segmented control, dropdown, window close button, link and the text styles of the
+//! windows. They draw with the
 //! tokens of `theme` only, in the theme of the `Ui` they are added to.
 //!
 //! Each control has a `paint_*` function that takes its state explicitly, so that the gallery can
@@ -768,6 +769,111 @@ pub fn paint_menu_frame(painter: &Painter, rect: Rect, tokens: &Tokens) {
         Stroke::new(BORDER_WIDTH, tokens.color.hairline),
         StrokeKind::Inside,
     );
+}
+
+// Text button.
+
+/// Its label's color: `danger` for a destructive action such as Sign out, `text` otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextButtonTone {
+    Danger,
+    Text,
+}
+
+/// A button drawn as its label: `type_section` in its tone, 28 px high with half the button
+/// padding on each side, `surface_sunken` with `radius_control` and a pointing hand on hover.
+#[derive(Clone)]
+pub struct TextButton {
+    label: String,
+    tone: TextButtonTone,
+}
+
+impl TextButton {
+    pub fn danger(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            tone: TextButtonTone::Danger,
+        }
+    }
+
+    pub fn text(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            tone: TextButtonTone::Text,
+        }
+    }
+
+    /// The size the button takes in `ui`.
+    pub fn desired_size(&self, ui: &Ui) -> Vec2 {
+        let galley = layout(
+            ui,
+            self.label.clone(),
+            TYPE_SECTION.font_id(),
+            Color32::PLACEHOLDER,
+        );
+        Vec2::new(galley.size().x + BUTTON_PADDING_X, BUTTON_HEIGHT_COMPACT)
+    }
+
+    /// Draws the button in `rect`, in `state`.
+    pub fn paint(&self, ui: &Ui, rect: Rect, state: State) {
+        let tokens = Tokens::of(ui);
+        let color = match self.tone {
+            TextButtonTone::Danger => tokens.color.danger,
+            TextButtonTone::Text => tokens.color.text,
+        };
+        let painter = ui.painter();
+        if state.hovered {
+            painter.rect_filled(
+                rect,
+                CornerRadius::same(RADIUS_CONTROL),
+                tokens.color.surface_sunken,
+            );
+        }
+        let galley = layout(ui, self.label.clone(), TYPE_SECTION.font_id(), color);
+        paint_centered(painter, rect, galley, color);
+        if state.focused {
+            paint_focus_ring(painter, rect, RADIUS_CONTROL, tokens);
+        }
+    }
+}
+
+impl Widget for TextButton {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let size = self.desired_size(ui);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &self.label));
+        let state = State::of(&response);
+        if state.hovered && ui.is_enabled() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if ui.is_rect_visible(rect) {
+            self.paint(ui, rect, state);
+        }
+        response
+    }
+}
+
+// Hotkey recorder.
+
+/// The settings window's hotkey field: the hotkey centered in a field, or, while it records, the
+/// prompt in `text_muted` inside the 2 px `accent` ring.
+pub fn paint_recorder(ui: &Ui, rect: Rect, text: &str, recording: bool, state: State) {
+    let tokens = Tokens::of(ui);
+    let color = &tokens.color;
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(RADIUS_CONTROL),
+        color.surface_sunken,
+    );
+    let text_color = if recording {
+        color.text_muted
+    } else {
+        color.text
+    };
+    let galley = layout(ui, text, TYPE_CONTROL.font_id(), text_color);
+    paint_centered(painter, rect, galley, text_color);
+    paint_field_border(painter, rect, recording || state.focused, tokens);
 }
 
 // Window parts and text.

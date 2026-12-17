@@ -415,6 +415,12 @@ pub const TRAY_MARK_RATIO: f32 = BUBBLE_MARK_RATIO;
 /// Width of the first-run and error windows' visible frame (docs/specs.md, section 4.11).
 pub const DIALOG_WIDTH: f32 = 420.0;
 pub const DIALOG_PADDING: f32 = SPACE_10;
+/// Width of the settings window's visible frame, and the space inside it (docs/specs.md, section 4.9).
+pub const SETTINGS_WIDTH: f32 = 480.0;
+pub const SETTINGS_PADDING: f32 = SPACE_9;
+/// The settings window's hotkey recorder field and log level dropdown.
+pub const HOTKEY_FIELD_WIDTH: f32 = 180.0;
+pub const LOG_LEVEL_WIDTH: f32 = 120.0;
 
 // Motion (docs/design.md, Motion), in seconds.
 

@@ -1,7 +1,6 @@
 //! The menu of the tray icon and of the bubble (docs/specs.md, section 4.10; lot 8 decisions):
 //! one list of entries, shown natively by the tray and drawn by the app for the bubble, in the
-//! dropdowns' open-list look (docs/design.md, Components). Settings joins it with its window, in
-//! lot 9.
+//! dropdowns' open-list look (docs/design.md, Components).
 
 use eframe::egui::{Color32, Key, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2, WidgetInfo};
 
@@ -20,6 +19,8 @@ pub enum MenuAction {
     QuickAdd,
     /// Turns the bubble on or off.
     ShowBubble,
+    /// Opens the settings window.
+    Settings,
     OpenLogs,
     Quit,
 }
@@ -47,8 +48,8 @@ pub struct MenuState<'a> {
     pub logs: bool,
 }
 
-/// The entries in their order: Open panel and Quick add, Show bubble, Open logs folder, Quit,
-/// separated by groups.
+/// The entries in their order: Open panel and Quick add, Show bubble, Settings and Open logs
+/// folder, Quit, separated by groups.
 pub fn entries(i18n: &I18n, state: MenuState<'_>) -> Vec<MenuEntry> {
     let item = |action, msg, shortcut: Option<&str>, checked| MenuEntry::Item {
         action,
@@ -67,11 +68,12 @@ pub fn entries(i18n: &I18n, state: MenuState<'_>) -> Vec<MenuEntry> {
             Some(state.show_bubble),
         ),
         MenuEntry::Separator,
+        item(MenuAction::Settings, Msg::MenuSettings, None, None),
     ];
     if state.logs {
         entries.push(item(MenuAction::OpenLogs, Msg::MenuOpenLogs, None, None));
-        entries.push(MenuEntry::Separator);
     }
+    entries.push(MenuEntry::Separator);
     entries.push(item(MenuAction::Quit, Msg::Quit, None, None));
     entries
 }
@@ -283,6 +285,7 @@ mod tests {
                 None,
                 Some(MenuAction::ShowBubble),
                 None,
+                Some(MenuAction::Settings),
                 Some(MenuAction::OpenLogs),
                 None,
                 Some(MenuAction::Quit),
@@ -322,6 +325,8 @@ mod tests {
                 None,
                 Some(MenuAction::ShowBubble),
                 None,
+                Some(MenuAction::Settings),
+                None,
                 Some(MenuAction::Quit),
             ]
         );
@@ -332,6 +337,10 @@ mod tests {
         assert!(matches!(
             &entries[3],
             MenuEntry::Item { label, checked: Some(false), .. } if label == "Afficher la bulle"
+        ));
+        assert!(matches!(
+            &entries[5],
+            MenuEntry::Item { label, .. } if label == "Paramètres"
         ));
     }
 
@@ -347,9 +356,11 @@ mod tests {
             },
         );
         assert_eq!(step(&entries, None, true), Some(0));
-        assert_eq!(step(&entries, None, false), Some(7));
+        assert_eq!(step(&entries, None, false), Some(8));
         assert_eq!(step(&entries, Some(1), true), Some(3));
-        assert_eq!(step(&entries, Some(7), true), Some(0));
-        assert_eq!(step(&entries, Some(0), false), Some(7));
+        assert_eq!(step(&entries, Some(3), true), Some(5));
+        assert_eq!(step(&entries, Some(6), true), Some(8));
+        assert_eq!(step(&entries, Some(8), true), Some(0));
+        assert_eq!(step(&entries, Some(0), false), Some(8));
     }
 }

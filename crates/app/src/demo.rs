@@ -2,17 +2,19 @@
 //! It reads no settings, keyring or cache and never reaches Todoist: the engine runs without a
 //! token on a cache in memory filled with the samples, so changes wait in its queue and the panel
 //! always shows the offline state. The bubble starts at the bottom-right corner; its position, the
-//! panel and hotkey overlay sizes and Show bubble last until it quits. It shows the tray icon and
-//! registers the default hotkey; its menus have no logs folder. The theme and the language follow the OS, the Todoist
-//! account's language follows the UI's, and the sample day is today in UTC.
+//! panel and hotkey overlay sizes and the settings last until it quits. It shows the tray icon and
+//! registers the default hotkey; its menus have no logs folder. The settings window applies every
+//! change, the hotkey included, without writing a file or an autostart entry; Replace and Sign out
+//! are disabled. The theme and the language start from the OS, the Todoist account's language
+//! follows the UI's at startup, and the sample day is today in UTC.
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
 use bubble_core::{
-    BubbleSize, DEFAULT_HOTKEY, Engine, EngineConfig, EngineHandle, Event, Language, LogLevel,
-    Notify, Snapshot, Store, Theme, TokenVault,
+    BubbleSize, Engine, EngineConfig, EngineHandle, Event, Language, LogLevel, Notify, Settings,
+    Snapshot, Store, Theme, TokenVault,
 };
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use eframe::egui::{self, Color32, ViewportCommand, ViewportId};
@@ -24,9 +26,9 @@ use crate::hotkey::Hotkey;
 use crate::i18n::{self, I18n, Locale};
 use crate::overlay::{self, Overlay, Request};
 use crate::platform::{self, Platform};
+use crate::settings_host::SettingsHost;
 use crate::shell::Shell;
-use crate::theme::Mode;
-use crate::ui::{self, Repaint};
+use crate::ui::{self, Look, Repaint};
 use crate::ui_state::UiState;
 use crate::{fonts, logging, theme};
 
@@ -90,10 +92,12 @@ pub fn run() -> Result<(), String> {
                 UiState::default(),
                 true,
             );
+            let mut host = SettingsHost::new(Settings::default(), None, Look { mode, locale });
+            host.set_token_tail("demo".to_owned());
             Ok(Box::new(Demo {
                 overlay,
                 engine: handle,
-                look: (mode, locale),
+                host,
                 shell_started: false,
                 shell: None,
                 root_visible: None,
@@ -116,12 +120,17 @@ impl TokenVault for NoVault {
     fn save(&self, _token: &ApiToken) -> Result<(), String> {
         Err("the demo stores no token".to_owned())
     }
+
+    fn delete(&self) -> Result<(), String> {
+        Err("the demo has no token to delete".to_owned())
+    }
 }
 
 struct Demo {
     overlay: Overlay,
     engine: EngineHandle,
-    look: (Mode, Locale),
+    /// The settings in memory and their window.
+    host: SettingsHost,
     shell_started: bool,
     shell: Option<Shell>,
     root_visible: Option<bool>,
@@ -149,7 +158,7 @@ impl Demo {
         if std::mem::replace(&mut self.shell_started, true) {
             return;
         }
-        let hotkey = match Hotkey::parse(DEFAULT_HOTKEY) {
+        let hotkey = match Hotkey::parse(&self.host.settings().hotkey) {
             Ok(hotkey) => hotkey,
             Err(err) => {
                 error!("demo: no tray icon nor hotkey, the default hotkey is unreadable: {err}");
@@ -157,16 +166,36 @@ impl Demo {
             }
         };
         let snapshot = self.snapshot();
+        let look = self.host.look();
         let shell = Shell::start(
             ctx,
             hotkey,
-            self.look,
+            (look.mode, look.locale),
             &snapshot,
             self.overlay.show_bubble(),
             false,
         );
         self.overlay.set_menu_info(shell.hotkey_shown(), false);
+        self.host
+            .set_hotkey_taken(shell.hotkey_unavailable().map(str::to_owned));
         self.shell = Some(shell);
+    }
+
+    /// The settings window's changes, applied in memory; Replace and Sign out are disabled.
+    fn handle_settings_actions(&mut self, ctx: &egui::Context) {
+        let actions = self.host.take_actions();
+        if actions.is_empty() {
+            return;
+        }
+        for action in actions {
+            let followup = self
+                .host
+                .apply(ctx, action, &mut self.overlay, self.shell.as_mut());
+            if let Some(followup) = followup {
+                debug!("demo: {followup:?} ignored");
+            }
+        }
+        ui::wake_root(ctx);
     }
 
     /// Show bubble lasts until the demo quits; it has no logs folder.
@@ -174,9 +203,11 @@ impl Demo {
         for request in self.overlay.take_requests() {
             match request {
                 Request::ShowBubble(on) => {
-                    if let Some(shell) = &self.shell {
-                        shell.set_show_bubble(on);
-                    }
+                    self.host.show_bubble(on, self.shell.as_mut());
+                    ui::wake_root(ctx);
+                }
+                Request::OpenSettings => {
+                    self.host.open(ctx);
                     ui::wake_root(ctx);
                 }
                 Request::OpenLogs => debug!("demo: no logs folder to open"),
@@ -214,8 +245,15 @@ impl eframe::App for Demo {
             }
             shell.update(&snapshot);
         }
+        self.handle_settings_actions(ctx);
         self.handle_requests(ctx);
         self.send_commands();
+        self.overlay.poll_fullscreen(ctx);
+        if self.root_visible != Some(self.overlay.bubble_visible()) {
+            ui::wake_root(ctx);
+        }
+        let snapshot = self.snapshot();
+        self.host.sync(ctx, snapshot.queued + snapshot.failed);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -224,11 +262,12 @@ impl eframe::App for Demo {
         self.overlay.ui(ui, &snapshot);
         self.send_commands();
         self.handle_requests(&ctx);
-        let visible = self.overlay.show_bubble();
+        let visible = self.overlay.bubble_visible();
         if self.root_visible != Some(visible) {
             ctx.send_viewport_cmd(ViewportCommand::Visible(visible));
             self.root_visible = Some(visible);
         }
+        self.host.show(&ctx);
     }
 }
 

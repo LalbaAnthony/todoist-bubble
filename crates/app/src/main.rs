@@ -9,6 +9,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod autostart;
 mod bubble;
 mod completion;
 mod demo;
@@ -33,6 +34,8 @@ mod picker;
 mod platform;
 mod report;
 mod runtime;
+mod settings_host;
+mod settings_view;
 mod shell;
 mod single_instance;
 mod stderr_log;

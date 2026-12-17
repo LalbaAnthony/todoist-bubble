@@ -9,7 +9,8 @@ use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_EXTENDED_FRAME_BOUNDS,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmGetWindowAttribute,
     DwmSetWindowAttribute,
 };
 #[cfg(feature = "wgpu")]
@@ -25,16 +26,18 @@ use windows_sys::Win32::UI::HiDpi::{
     GetAwarenessFromDpiAwarenessContext, GetDpiForMonitor, GetDpiForSystem, GetSystemMetricsForDpi,
     GetThreadDpiAwarenessContext, MDT_EFFECTIVE_DPI,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_LBUTTON, VK_LWIN, VK_RBUTTON, VK_RWIN,
+};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
-    MONITORINFOF_PRIMARY, SM_CXSMICON, SM_SWAPBUTTON, SPI_GETCLIENTAREAANIMATION, STYLESTRUCT,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WM_NCACTIVATE, WM_NCCALCSIZE,
-    WM_NCDESTROY, WM_NCPAINT, WM_STYLECHANGING, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+    IsWindowVisible, MONITORINFOF_PRIMARY, SM_CXSMICON, SM_SWAPBUTTON, SPI_GETCLIENTAREAANIMATION,
+    STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WM_NCACTIVATE,
+    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_STYLECHANGING, WS_CAPTION, WS_EX_APPWINDOW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT,
 };
 #[cfg(feature = "wgpu")]
@@ -43,6 +46,14 @@ use windows_sys::core::BOOL;
 
 use super::GlobalPointer;
 use crate::geometry::{Monitor, PhysRect};
+
+/// The desktop and the taskbars: as the foreground window, they never hide the bubble.
+const SHELL_WINDOW_CLASSES: [&str; 4] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+];
 
 /// The "Animation effects" setting of Windows.
 pub fn animations_enabled() -> Result<bool, String> {
@@ -133,6 +144,60 @@ impl Platform {
             primary_down: primary < 0,
             secondary_down: secondary < 0,
         })
+    }
+
+    /// The foreground window's visible bounds when it may be fullscreen: a window of another
+    /// process without a title bar, neither the desktop nor a taskbar. A maximized window keeps
+    /// its title bar, so it never counts, even over an auto-hidden taskbar.
+    pub fn fullscreen_candidate(&self) -> Result<Option<PhysRect>, String> {
+        // SAFETY: plain query call without pointers.
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.is_null() {
+            return Ok(None);
+        }
+        let mut pid = 0u32;
+        // SAFETY: `pid` is a valid out pointer.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        // SAFETY: plain query call without pointers.
+        if pid == unsafe { GetCurrentProcessId() } {
+            return Ok(None);
+        }
+        if SHELL_WINDOW_CLASSES.contains(&class_name(hwnd).as_str()) {
+            return Ok(None);
+        }
+        // SAFETY: plain query call without pointers.
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+        if style & WS_CAPTION == WS_CAPTION {
+            return Ok(None);
+        }
+        let mut bounds = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: the attribute writes one RECT, the size given, to the pointer.
+        let result = unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS as _,
+                (&mut bounds as *mut RECT).cast(),
+                std::mem::size_of::<RECT>() as u32,
+            )
+        };
+        // SAFETY: `bounds` is a valid out pointer.
+        if result != 0 && unsafe { GetWindowRect(hwnd, &mut bounds) } == 0 {
+            return Err(last_error("GetWindowRect"));
+        }
+        Ok(Some(rect(bounds)))
+    }
+
+    /// Whether a Windows key is down, which egui does not report.
+    pub fn super_down(&self) -> bool {
+        // SAFETY: plain query calls without pointers.
+        unsafe {
+            GetAsyncKeyState(i32::from(VK_LWIN)) < 0 || GetAsyncKeyState(i32::from(VK_RWIN)) < 0
+        }
     }
 
     /// Windows 11 draws a shadow around winit's windows, which keep `WS_CAPTION` and, for the

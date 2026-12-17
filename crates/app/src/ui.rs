@@ -1,8 +1,9 @@
 //! The windows of a normal launch. The root viewport is the bubble, with its panel, hotkey overlay
-//! and menu (docs/plan.md, lots 5 and 8), hidden until a token is accepted, and while Show bubble is
-//! off. The tray icon and the global hotkey start once a token is accepted. The dialog window is a
-//! deferred viewport, so it keeps its own frame rate while the root is hidden: it asks for the token
-//! at first run and after Todoist refuses the stored one, and shows a keyring error.
+//! and menu (docs/plan.md, lots 5 and 8), hidden until a token is accepted, while Show bubble is off
+//! and over a fullscreen window. The tray icon and the global hotkey start once a token is accepted
+//! and go when the user signs out. The dialog and the settings window are deferred viewports, so
+//! they keep their own frame rate while the root is hidden: the dialog asks for the token at first
+//! run, after Todoist refuses the stored one and to replace it, and shows a keyring error.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -18,6 +19,8 @@ use crate::hotkey::Hotkey;
 use crate::i18n::{self, I18n, Locale};
 use crate::overlay::{self, Overlay, Request};
 use crate::platform::{self, Platform};
+use crate::settings_host::{Followup, SettingsHost};
+use crate::settings_view;
 use crate::shell::Shell;
 use crate::theme::{self, Mode};
 use crate::ui_state::UiState;
@@ -43,7 +46,8 @@ impl Repaint {
     }
 }
 
-/// The theme and the language of the windows, fixed at startup (docs/specs.md, section 4.13).
+/// The theme and the language of the windows (docs/specs.md, section 4.13), read at startup and
+/// changed from the settings window.
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
     pub mode: Mode,
@@ -66,13 +70,14 @@ pub struct BubbleStart {
     pub state: UiState,
 }
 
-/// What the tray, the hotkey and the menus start with: the settings, kept to save Show bubble, and
-/// the logs folder.
+/// What the tray, the hotkey, the menus and the settings window start with: the settings and their
+/// file, the logs folder and the stored token's last characters.
 pub struct ShellStart {
     pub hotkey: Hotkey,
     pub settings: Settings,
     pub settings_file: PathBuf,
     pub logs_dir: PathBuf,
+    pub token_tail: Option<String>,
 }
 
 /// Runs the windows until the app quits.
@@ -127,7 +132,8 @@ pub fn run_error(text: ErrorText, look: Look) -> eframe::Result {
     if let Err(err) = &platform {
         warn!("platform layer unavailable: {err}");
     }
-    let root = Dialog::viewport_builder(platform.as_ref().ok());
+    let mut dialog = Dialog::new(Content::Error(text));
+    let root = dialog.viewport_builder(platform.as_ref().ok());
     eframe::run_native(
         APP_NAME,
         crate::native_options(root),
@@ -138,7 +144,7 @@ pub fn run_error(text: ErrorText, look: Look) -> eframe::Result {
                 look.mode,
             );
             Ok(Box::new(ErrorApp {
-                dialog: Dialog::new(Content::Error(text)),
+                dialog,
                 platform,
                 i18n: I18n::new(look.locale),
             }))
@@ -166,19 +172,20 @@ struct RuntimeApp {
     dialog: Arc<Mutex<DialogState>>,
     /// Kept while the dialog is open: a builder that changes would reconfigure the window.
     dialog_builder: Option<ViewportBuilder>,
-    /// A token was accepted during this run: the bubble, the tray icon and the hotkey work.
+    /// The settings, their window, and the theme and language they give.
+    host: SettingsHost,
+    /// A token was accepted and the user has not signed out since: the bubble, the tray icon and
+    /// the hotkey work.
     signed_in: bool,
     root_visible: Option<bool>,
     root_frames: u32,
     engine_stopped: bool,
-    look: Look,
-    /// Moves to the shell when it starts.
+    /// Moves to the shell when it starts; read from the settings again after a sign-out.
     hotkey: Option<Hotkey>,
     shell: Option<Shell>,
-    /// The settings as read at startup, with Show bubble as the menus left it.
-    settings: Settings,
-    settings_file: PathBuf,
     logs_dir: PathBuf,
+    /// The last characters of the token being checked, kept once Todoist accepts it.
+    pending_tail: Option<String>,
 }
 
 impl RuntimeApp {
@@ -196,6 +203,10 @@ impl RuntimeApp {
         }
         let dialog =
             (auth == Auth::SignedOut).then(|| Dialog::new(Content::SignIn(SignInForm::default())));
+        let mut host = SettingsHost::new(start.settings, Some(start.settings_file), look);
+        if let Some(tail) = start.token_tail {
+            host.set_token_tail(tail);
+        }
         Self {
             overlay,
             engine,
@@ -207,16 +218,15 @@ impl RuntimeApp {
                 i18n: Arc::new(I18n::new(look.locale)),
             })),
             dialog_builder: None,
+            host,
             signed_in: auth == Auth::SignedIn,
             root_visible: None,
             root_frames: 0,
             engine_stopped: false,
-            look,
             hotkey: Some(start.hotkey),
             shell: None,
-            settings: start.settings,
-            settings_file: start.settings_file,
             logs_dir: start.logs_dir,
+            pending_tail: None,
         }
     }
 
@@ -229,15 +239,18 @@ impl RuntimeApp {
             return;
         };
         let snapshot = self.engine.snapshots.borrow().clone();
+        let look = self.host.look();
         let shell = Shell::start(
             ctx,
             hotkey,
-            (self.look.mode, self.look.locale),
+            (look.mode, look.locale),
             &snapshot,
             self.overlay.show_bubble(),
             true,
         );
         self.overlay.set_menu_info(shell.hotkey_shown(), true);
+        self.host
+            .set_hotkey_taken(shell.hotkey_unavailable().map(str::to_owned));
         self.shell = Some(shell);
     }
 
@@ -253,32 +266,79 @@ impl RuntimeApp {
         shell.update(&self.engine.snapshots.borrow());
     }
 
-    /// Carries out what the overlay asked: Show bubble saved to the settings, the logs folder
-    /// opened, the app quit.
+    /// Carries out what the overlay asked: Show bubble saved to the settings, the settings window
+    /// or the logs folder opened, the app quit.
     fn handle_overlay_requests(&mut self, ctx: &egui::Context) {
         for request in self.overlay.take_requests() {
             match request {
                 Request::ShowBubble(on) => {
-                    if let Some(shell) = &self.shell {
-                        shell.set_show_bubble(on);
-                    }
-                    self.settings.show_bubble = on;
-                    match self.settings.save(&self.settings_file) {
-                        Ok(()) => info!("show_bubble = {on} saved to the settings"),
-                        Err(err) => error!("show_bubble = {on} kept for this run only: {err}"),
-                    }
+                    self.host.show_bubble(on, self.shell.as_mut());
                     wake_root(ctx);
                 }
-                Request::OpenLogs => match platform::open_folder(&self.logs_dir) {
-                    Ok(()) => info!("logs folder opened"),
-                    Err(err) => warn!("cannot open the logs folder: {err}"),
-                },
+                Request::OpenSettings => {
+                    if self.signed_in {
+                        self.host.open(ctx);
+                        wake_root(ctx);
+                    }
+                }
+                Request::OpenLogs => self.open_logs(),
                 Request::Quit => {
                     info!("quit chosen in a menu");
                     ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
                 }
             }
         }
+    }
+
+    fn open_logs(&self) {
+        match platform::open_folder(&self.logs_dir) {
+            Ok(()) => info!("logs folder opened"),
+            Err(err) => warn!("cannot open the logs folder: {err}"),
+        }
+    }
+
+    /// Applies what the user changed in the settings window, and what follows from it here.
+    fn handle_settings_actions(&mut self, ctx: &egui::Context) {
+        let actions = self.host.take_actions();
+        if actions.is_empty() {
+            return;
+        }
+        for action in actions {
+            let followup = self
+                .host
+                .apply(ctx, action, &mut self.overlay, self.shell.as_mut());
+            match followup {
+                Some(Followup::ReplaceToken) => self.replace_token(ctx),
+                Some(Followup::SignOut) => {
+                    info!("sign out confirmed");
+                    if self.engine.commands.send(Command::SignOut).is_err() {
+                        error!("the sync engine stopped: cannot sign out");
+                        self.host
+                            .sign_out_failed("the sync engine stopped".to_owned());
+                    }
+                }
+                Some(Followup::OpenLogs) => self.open_logs(),
+                Some(Followup::Locale(locale)) => {
+                    lock(&self.dialog).i18n = Arc::new(I18n::new(locale));
+                    ctx.request_repaint_of(dialog_id());
+                }
+                None => {}
+            }
+        }
+        wake_root(ctx);
+    }
+
+    /// Replace in the settings: the first-run window, while the stored token keeps working
+    /// (lot 9 decision). An open dialog comes to the front instead.
+    fn replace_token(&mut self, ctx: &egui::Context) {
+        let mut state = lock(&self.dialog);
+        if state.dialog.is_some() {
+            ctx.send_viewport_cmd_to(dialog_id(), ViewportCommand::Focus);
+            return;
+        }
+        info!("replacing the token");
+        state.dialog = Some(Dialog::new(Content::SignIn(SignInForm::replacing())));
+        wake_root(ctx);
     }
 
     fn handle_engine_events(&mut self, ctx: &egui::Context) {
@@ -308,21 +368,37 @@ impl RuntimeApp {
     }
 
     fn on_event(&mut self, ctx: &egui::Context, event: Event) {
-        if let Event::Lists(lists) = event {
-            debug!(
-                "engine event: lists of {} ({} overdue, {} today)",
-                lists.day,
-                lists.today.overdue.len(),
-                lists.today.today.len()
-            );
-            self.overlay.set_lists(lists);
-            return;
+        match event {
+            Event::Lists(lists) => {
+                debug!(
+                    "engine event: lists of {} ({} overdue, {} today)",
+                    lists.day,
+                    lists.today.overdue.len(),
+                    lists.today.today.len()
+                );
+                self.overlay.set_lists(lists);
+                return;
+            }
+            Event::SignedOut => {
+                debug!("engine event: {event:?}");
+                self.signed_out(ctx);
+                return;
+            }
+            Event::SignOutFailed(err) => {
+                warn!("sign out failed: {err}");
+                self.host.sign_out_failed(err);
+                return;
+            }
+            _ => {}
         }
         debug!("engine event: {event:?}");
         let mut state = lock(&self.dialog);
         match event {
             Event::SignedIn => {
                 self.signed_in = true;
+                if let Some(tail) = self.pending_tail.take() {
+                    self.host.set_token_tail(tail);
+                }
                 if matches!(
                     state.dialog.as_ref().map(|dialog| &dialog.content),
                     Some(Content::SignIn(_))
@@ -331,6 +407,7 @@ impl RuntimeApp {
                 }
             }
             Event::SignInFailed(failure) => {
+                self.pending_tail = None;
                 if let Some(Content::SignIn(form)) =
                     state.dialog.as_mut().map(|dialog| &mut dialog.content)
                 {
@@ -356,8 +433,27 @@ impl RuntimeApp {
                 }
             }
             // Handled above, without the dialog's lock.
-            Event::Lists(_) => {}
+            Event::Lists(_) | Event::SignedOut | Event::SignOutFailed(_) => {}
         }
+    }
+
+    /// The token is gone from the keyring and the cache is cleared (lot 9 decision): the settings
+    /// window closes, the bubble, the tray icon and the hotkey go, and the first-run window
+    /// opens; closing it quits.
+    fn signed_out(&mut self, ctx: &egui::Context) {
+        info!("signed out");
+        self.host.close(self.shell.as_mut());
+        self.shell = None;
+        self.signed_in = false;
+        self.overlay.signed_out();
+        self.host.set_token_tail(String::new());
+        self.host.set_hotkey_taken(None);
+        match Hotkey::parse(&self.host.settings().hotkey) {
+            Ok(hotkey) => self.hotkey = Some(hotkey),
+            Err(err) => error!("no hotkey after the next sign-in: {err}"),
+        }
+        lock(&self.dialog).dialog = Some(Dialog::new(Content::SignIn(SignInForm::default())));
+        wake_root(ctx);
     }
 
     /// Sends what the overlay asked of the engine.
@@ -382,6 +478,7 @@ impl RuntimeApp {
         for action in actions {
             match action {
                 Action::Connect(token) => {
+                    let tail = settings_view::token_tail(&token);
                     if self.engine.commands.send(Command::SignIn(token)).is_err() {
                         error!("the sync engine stopped: the token cannot be checked");
                         state.dialog =
@@ -389,6 +486,7 @@ impl RuntimeApp {
                     } else if let Some(Content::SignIn(form)) =
                         state.dialog.as_mut().map(|dialog| &mut dialog.content)
                     {
+                        self.pending_tail = Some(tail);
                         form.checking = true;
                         form.error = None;
                     }
@@ -411,17 +509,31 @@ impl RuntimeApp {
         }
     }
 
-    fn show_dialog(&mut self, ctx: &egui::Context) {
-        if lock(&self.dialog).dialog.is_none() {
-            self.dialog_builder = None;
+    /// The bubble hides over a fullscreen window and comes back after it (lot 9 decision).
+    fn follow_fullscreen(&mut self, ctx: &egui::Context) {
+        if !self.signed_in {
             return;
         }
+        self.overlay.poll_fullscreen(ctx);
+        if self.root_visible != Some(self.overlay.bubble_visible()) {
+            wake_root(ctx);
+        }
+    }
+
+    fn show_dialog(&mut self, ctx: &egui::Context) {
+        let mut state = lock(&self.dialog);
+        let DialogState {
+            dialog, platform, ..
+        } = &mut *state;
+        let Some(dialog) = dialog.as_mut() else {
+            self.dialog_builder = None;
+            return;
+        };
         let builder = self
             .dialog_builder
-            .get_or_insert_with(|| {
-                Dialog::viewport_builder(lock(&self.dialog).platform.as_ref().ok())
-            })
+            .get_or_insert_with(|| dialog.viewport_builder(platform.as_ref().ok()))
             .clone();
+        drop(state);
         let state = Arc::clone(&self.dialog);
         ctx.show_viewport_deferred(dialog_id(), builder, move |ui, _class| {
             let mut state = lock(&state);
@@ -452,9 +564,13 @@ impl eframe::App for RuntimeApp {
         self.start_shell(ctx);
         self.handle_shell(ctx);
         self.handle_dialog_actions(ctx);
+        self.handle_settings_actions(ctx);
         self.handle_show_requests(ctx);
         self.handle_overlay_requests(ctx);
         self.send_overlay_commands();
+        self.follow_fullscreen(ctx);
+        let snapshot = self.engine.snapshots.borrow().clone();
+        self.host.sync(ctx, snapshot.queued + snapshot.failed);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -475,12 +591,13 @@ impl eframe::App for RuntimeApp {
             self.send_overlay_commands();
             self.handle_overlay_requests(&ctx);
         }
-        let visible = self.signed_in && self.overlay.show_bubble();
+        let visible = self.signed_in && self.overlay.bubble_visible();
         if self.root_visible != Some(visible) {
             ctx.send_viewport_cmd(ViewportCommand::Visible(visible));
             self.root_visible = Some(visible);
         }
         self.show_dialog(&ctx);
+        self.host.show(&ctx);
     }
 }
 

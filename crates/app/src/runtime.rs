@@ -11,10 +11,12 @@ use bubble_core::{Engine, EngineConfig, Notify, Settings, SettingsError, Store};
 use tokio::runtime::Runtime;
 use tracing::{debug, error, info, warn};
 
+use crate::autostart;
 use crate::dialog::ErrorText;
 use crate::hotkey::Hotkey;
 use crate::logging::{self, LogGuard};
 use crate::paths::Paths;
+use crate::settings_view;
 use crate::single_instance::{self, Instance, Listener};
 use crate::token_store::TokenStore;
 use crate::ui::{self, BubbleStart, Look, Repaint, ShellStart};
@@ -99,6 +101,19 @@ pub fn run() -> ExitCode {
             );
         }
     };
+    // The first instance only: the entry points at this executable, wherever it moved (lot 9
+    // decision). A failure leaves the app running.
+    match autostart::set(loaded.settings.start_with_os) {
+        Ok(()) => info!(
+            "start at login {}",
+            if loaded.settings.start_with_os {
+                "registered"
+            } else {
+                "removed"
+            }
+        ),
+        Err(err) => warn!("start at login not updated: {err}"),
+    }
 
     let token_store = match TokenStore::open() {
         Ok(store) => Arc::new(store),
@@ -164,6 +179,7 @@ pub fn run() -> ExitCode {
 
     let shell = ShellStart {
         hotkey,
+        token_tail: token.as_ref().map(settings_view::token_tail),
         settings: loaded.settings,
         settings_file: paths.settings_file.clone(),
         logs_dir: paths.logs_dir.clone(),

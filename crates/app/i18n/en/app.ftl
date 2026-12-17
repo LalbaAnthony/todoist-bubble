@@ -223,3 +223,46 @@ tray-tasks-today = { $count ->
 tray-nothing-today = Nothing left for today
 # Tray tooltip. $hotkey: the hotkey as written in the settings.
 tray-hotkey-unavailable = Hotkey { $hotkey } unavailable
+menu-settings = Settings
+
+## Settings window (docs/specs.md, section 4.9)
+
+# The window's heading and, before " – Bubble for Todoist", its title in the taskbar.
+settings-title = Settings
+settings-account = Account
+settings-token = API token
+settings-replace = Replace
+settings-sign-out = Sign out
+settings-general = General
+settings-hotkey = Global hotkey
+# In the hotkey field while it records.
+settings-recording = Press a shortcut…
+# $hotkey: the hotkey as written in the settings.
+settings-hotkey-taken = { $hotkey } is already used by another application.
+settings-start-at-login = Start at login
+settings-show-bubble = Show bubble
+settings-appearance = Appearance
+settings-bubble-size = Bubble size
+settings-theme = Theme
+settings-theme-system = System
+settings-theme-light = Light
+settings-theme-dark = Dark
+settings-language = Language
+settings-language-system = System
+# Language names are written in their own language.
+settings-language-en = English
+settings-language-fr = Français
+settings-advanced = Advanced
+settings-log-level = Log level
+settings-open-logs = Open logs folder
+# $error: from the OS, in English.
+settings-save-failed = Cannot save the settings: { $error }
+settings-start-at-login-failed = Cannot change Start at login: { $error }
+# Sign-out confirmation. $count: the queued and failed changes, 1 or more.
+settings-sign-out-lost = { $count ->
+    [one] 1 unsent change will be lost.
+   *[other] { $count } unsent changes will be lost.
+}
+settings-sign-out-cache = The local cache will be cleared.
+settings-cancel = Cancel
+settings-sign-out-failed = Cannot delete the token from the keyring: { $error }

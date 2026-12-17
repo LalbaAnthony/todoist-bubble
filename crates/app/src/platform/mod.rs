@@ -15,9 +15,20 @@ mod windows;
 #[cfg(windows)]
 use windows as imp;
 
-/// Title of the windows that keep their taskbar entry, such as the first-run window: on X11 the
-/// fix-up asks the window manager to skip the taskbar for every other window of the process.
+/// Title of the first-run and error windows, which keep their taskbar entry.
 pub const KEEPS_TASKBAR_TITLE: &str = "Bubble for Todoist";
+
+/// The settings window's title, in the UI language, ends with this.
+pub const SETTINGS_TITLE_SUFFIX: &str = " \u{2013} Bubble for Todoist";
+
+/// Whether the window titled `title` keeps its taskbar entry: the first-run, error and settings
+/// windows. On X11 the fix-up asks the window manager to skip the taskbar for every other window
+/// of the process.
+/// Windows gives the taskbar entry from the viewport builder alone.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn keeps_taskbar(title: &str) -> bool {
+    title == KEEPS_TASKBAR_TITLE || title.ends_with(SETTINGS_TITLE_SUFFIX)
+}
 
 /// Whether the OS lets applications animate (docs/design.md, Motion): Windows "Animation effects",
 /// GNOME "Animations" through the XDG desktop portal. Read once at startup; on when the OS gives no
@@ -97,6 +108,18 @@ impl Platform {
 
     pub fn pointer(&self) -> Result<GlobalPointer, String> {
         self.inner.pointer()
+    }
+
+    /// The foreground window's bounds when it may be fullscreen (docs/specs.md, section 4.2): another
+    /// process's window, without a title bar on Windows, in the fullscreen state on X11; `None`
+    /// otherwise. The caller checks that it covers the bubble's monitor.
+    pub fn fullscreen_candidate(&self) -> Result<Option<crate::geometry::PhysRect>, String> {
+        self.inner.fullscreen_candidate()
+    }
+
+    /// Whether a Super (Windows) key is down: egui reports Ctrl, Alt and Shift only.
+    pub fn super_down(&self) -> bool {
+        self.inner.super_down()
     }
 
     /// Applies what the viewport builder cannot set on this platform, once the windows exist.

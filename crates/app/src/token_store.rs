@@ -43,6 +43,13 @@ impl TokenVault for TokenStore {
             .set_password(token.expose())
             .map_err(|err| err.to_string())
     }
+
+    fn delete(&self) -> Result<(), String> {
+        match self.entry.delete_credential() {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+            Err(err) => Err(err.to_string()),
+        }
+    }
 }
 
 #[cfg(windows)]

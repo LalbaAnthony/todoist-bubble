@@ -5,21 +5,27 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use bubble_core::LogLevel;
 use tracing::level_filters::LevelFilter;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
+use tracing_subscriber::Registry;
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::fmt::time::ChronoLocal;
 use tracing_subscriber::fmt::writer::BoxMakeWriter;
 use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::reload;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
 const FILE_PREFIX: &str = "todoist-bubble";
 const FILE_SUFFIX: &str = "log";
 const FILES_KEPT: usize = 7;
 const APP_CRATES: [&str; 3] = ["todoist_bubble", "bubble_core", "todoist_api"];
+
+/// Changes the level filter of the installed logger, for the Log level setting.
+static LEVEL: OnceLock<reload::Handle<Targets, Registry>> = OnceLock::new();
 
 /// Keeps the file writer's thread flushing until the end of `main`.
 pub struct LogGuard {
@@ -53,9 +59,9 @@ pub fn init(logs_dir: &Path, level: LogLevel) -> Result<LogGuard, String> {
             .with_timer(ChronoLocal::rfc_3339())
     });
     tracing_subscriber::registry()
+        .with(level_layer(level))
         .with(file_layer)
         .with(stderr_layer)
-        .with(filter(level))
         .try_init()
         .map_err(|err| format!("cannot install the logger: {err}"))?;
 
@@ -73,12 +79,31 @@ pub fn init_stderr(level: LogLevel) {
         .with_ansi(sink.ansi)
         .with_timer(ChronoLocal::rfc_3339());
     if let Err(err) = tracing_subscriber::registry()
+        .with(level_layer(level))
         .with(layer)
-        .with(filter(level))
         .try_init()
     {
         eprintln!("cannot install the logger: {err}");
     }
+}
+
+/// Applies `level` to the installed logger at once (lot 9).
+pub fn set_level(level: LogLevel) -> Result<(), String> {
+    let handle = LEVEL
+        .get()
+        .ok_or_else(|| "no logger is installed".to_owned())?;
+    handle
+        .reload(filter(level))
+        .map_err(|err| format!("cannot change the log level: {err}"))
+}
+
+/// The level filter, applied to every layer, kept to change it later.
+fn level_layer(level: LogLevel) -> reload::Layer<Targets, Registry> {
+    let (layer, handle) = reload::Layer::new(filter(level));
+    if LEVEL.set(handle).is_err() {
+        eprintln!("a logger was already installed: the log level of the new one cannot change");
+    }
+    layer
 }
 
 fn filter(level: LogLevel) -> Targets {

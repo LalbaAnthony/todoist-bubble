@@ -46,6 +46,8 @@ tracing-subscriber.workspace = true
 # The tray icon and its native menu (docs/specs.md, section 4.10): Win32 on Windows; on Linux its ksni
 # backend, a StatusNotifierItem over D-Bus without GTK.
 tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
+# Start at login: the HKCU Run key on Windows, an XDG autostart entry on Linux (docs/specs.md, section 6.5).
+auto-launch = "0.6.1"
 # The language identifiers fluent-bundle takes.
 unic-langid = "0.9.6"
 

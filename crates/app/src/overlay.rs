@@ -40,6 +40,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(16);
 const REOPEN_GUARD: Duration = Duration::from_millis(400);
 /// winit sets window styles again on some changes: the platform fix-up runs this often.
 const FIX_UP_INTERVAL: Duration = Duration::from_secs(1);
+/// How often the bubble checks for a fullscreen window over its monitor (lot 9 decision).
+const FULLSCREEN_INTERVAL: Duration = Duration::from_millis(500);
 /// The panel's corners resize in both directions over this length along each edge.
 const RESIZE_CORNER: f32 = 3.0 * RESIZE_BAND;
 
@@ -68,6 +70,8 @@ pub enum Request {
     /// Show bubble was ticked or unticked: the owner shows or hides the root window, ticks the
     /// tray menu's item and keeps the choice.
     ShowBubble(bool),
+    /// Settings was chosen in a menu, or the panel footer's settings button clicked.
+    OpenSettings,
     OpenLogs,
     Quit,
 }
@@ -201,6 +205,11 @@ pub struct Overlay {
     hotkey: Option<String>,
     /// The menu offers Open logs folder: not in `--demo`, which writes no logs.
     logs: bool,
+    /// A fullscreen window covers the bubble's monitor.
+    fullscreen: bool,
+    last_fullscreen_check: Option<Instant>,
+    /// The disc's center as the last bubble frame saw it, kept while the bubble hides.
+    bubble_point: Option<(i32, i32)>,
     data: Option<PanelData>,
     syncing_since: Option<Instant>,
     completions: Completions,
@@ -252,6 +261,9 @@ impl Overlay {
             logs: false,
             data: None,
             syncing_since: None,
+            fullscreen: false,
+            last_fullscreen_check: None,
+            bubble_point: None,
             completions: Completions::new(animations),
         }
     }
@@ -316,18 +328,155 @@ impl Overlay {
             }
             MenuAction::QuickAdd => self.opening = Some(Opening::HotkeyOverlay),
             MenuAction::ShowBubble => self.set_show_bubble(!self.show_bubble),
+            MenuAction::Settings => self.requests.push(Request::OpenSettings),
             MenuAction::OpenLogs => self.requests.push(Request::OpenLogs),
             MenuAction::Quit => self.requests.push(Request::Quit),
         }
     }
 
-    fn set_show_bubble(&mut self, on: bool) {
+    /// Shows or hides the bubble, from a menu or the settings window.
+    pub fn set_show_bubble(&mut self, on: bool) {
         info!("bubble {}", if on { "shown" } else { "hidden" });
         self.show_bubble = on;
         self.press = None;
         // Sent again once the window shows.
         self.passthrough = None;
         self.requests.push(Request::ShowBubble(on));
+    }
+
+    /// Whether the root window shows the bubble: Show bubble is on and no fullscreen window covers
+    /// its monitor, unless the panel, the hotkey overlay or the bubble menu is open.
+    pub fn bubble_visible(&self) -> bool {
+        self.show_bubble && !(self.fullscreen && !self.has_windows())
+    }
+
+    /// Checks every `FULLSCREEN_INTERVAL` whether the foreground window covers the whole monitor
+    /// the bubble is on (docs/specs.md, section 4.2). Call it at every pass, the hidden root's
+    /// included: it asks for the next one.
+    pub fn poll_fullscreen(&mut self, ctx: &egui::Context) {
+        if !self.show_bubble {
+            self.fullscreen = false;
+            return;
+        }
+        if let Some(last) = self.last_fullscreen_check
+            && let Some(left) = FULLSCREEN_INTERVAL.checked_sub(last.elapsed())
+        {
+            ctx.request_repaint_after(left);
+            return;
+        }
+        self.last_fullscreen_check = Some(Instant::now());
+        ctx.request_repaint_after(FULLSCREEN_INTERVAL);
+        let covered = self
+            .bubble_point
+            .is_some_and(|(x, y)| self.fullscreen_over(x, y));
+        if covered != self.fullscreen {
+            info!(
+                "{}",
+                if covered {
+                    "a fullscreen window covers the bubble's monitor: bubble hidden"
+                } else {
+                    "no fullscreen window over the bubble's monitor: bubble shown"
+                }
+            );
+            self.fullscreen = covered;
+        }
+    }
+
+    /// Whether the foreground window covers the whole monitor holding the point.
+    fn fullscreen_over(&self, x: i32, y: i32) -> bool {
+        let Ok(platform) = &self.platform else {
+            return false;
+        };
+        let window = match platform.fullscreen_candidate() {
+            Ok(Some(window)) => window,
+            Ok(None) => return false,
+            Err(err) => {
+                debug!("fullscreen check failed: {err}");
+                return false;
+            }
+        };
+        let monitors = self.monitors();
+        geometry::monitor_for_point(&monitors, x, y)
+            .is_some_and(|monitor| geometry::covers(window, monitor.bounds))
+    }
+
+    /// The windows in another language: the lists are formatted again once they come.
+    pub fn set_i18n(&mut self, i18n: I18n) {
+        self.i18n = i18n;
+        self.menu = None;
+        self.commands.push(Command::SendLists);
+    }
+
+    /// The bubble at another size (lot 9 decision): the disc keeps the left or right edge on its
+    /// side of the work area and its center height, inside the work area, and the position is
+    /// saved. Call it from the root's pass.
+    pub fn set_size(&mut self, ctx: &egui::Context, size: BubbleSize) {
+        if size == self.size {
+            return;
+        }
+        let old_diameter = bubble::disc_diameter(self.size);
+        self.size = size;
+        let diameter = bubble::disc_diameter(size);
+        ctx.send_viewport_cmd_to(
+            ViewportId::ROOT,
+            ViewportCommand::InnerSize(Vec2::splat(diameter + 2.0 * BUBBLE_MARGIN)),
+        );
+        let monitors = self.monitors();
+        // The disc as the last frame drew it, or, while hidden, as its saved position puts it.
+        let current = match self.last_disc {
+            Some((disc, ppp)) => {
+                let (x, y) = disc.center();
+                geometry::monitor_for_point(&monitors, x, y).map(|monitor| (monitor, disc, ppp))
+            }
+            None => self.saved_position.as_ref().and_then(|position| {
+                let monitor = monitors
+                    .iter()
+                    .find(|monitor| monitor.name == position.monitor)?;
+                let ppp = monitor.scale.unwrap_or(1.0);
+                let side = geometry::length_to_phys(old_diameter, ppp);
+                let (left, top) =
+                    geometry::saved_disc_origin(monitor.work_area, (position.x, position.y), side);
+                Some((
+                    monitor,
+                    PhysRect::from_origin_size(left, top, side, side),
+                    ppp,
+                ))
+            }),
+        };
+        let Some((monitor, disc, ppp)) = current else {
+            debug!("bubble size {size:?}: placed at the next frame");
+            self.placement = Placement::Pending;
+            return;
+        };
+        let side = geometry::length_to_phys(diameter, ppp);
+        let (left, top) = geometry::resized_disc_origin(monitor.work_area, disc, side);
+        let margin = geometry::length_to_phys(BUBBLE_MARGIN, ppp);
+        let (x, y) = geometry::to_points((left - margin, top - margin), ppp);
+        ctx.send_viewport_cmd_to(
+            ViewportId::ROOT,
+            ViewportCommand::OuterPosition(Pos2::new(x, y)),
+        );
+        let position = BubblePosition {
+            monitor: monitor.name.clone(),
+            x: left - monitor.work_area.left,
+            y: top - monitor.work_area.top,
+        };
+        info!("bubble size {size:?}, disc at ({left}, {top}) px");
+        self.commands.extend(ui_state::save_bubble(&position));
+        self.saved_position = Some(position);
+        self.last_disc = None;
+    }
+
+    /// The user signed out: the windows close at once and the old account's lists go.
+    pub fn signed_out(&mut self) {
+        self.surface = None;
+        self.menu = None;
+        self.opening = None;
+        self.press = None;
+        self.data = None;
+        self.panel_state = PanelState::new(self.panel_state.tab);
+        self.completions = Completions::new(self.animations);
+        self.fullscreen = false;
     }
 
     /// Shows the engine's lists, once the rows being completed are gone.
@@ -361,7 +510,7 @@ impl Overlay {
         };
         let ppp = ctx.input(|input| input.viewport().native_pixels_per_point.unwrap_or(1.0));
         let pointer = self.pointer();
-        if self.show_bubble {
+        if self.bubble_visible() {
             self.bubble_ui(ui, snapshot, pointer);
         } else {
             self.last_disc = None;
@@ -376,7 +525,7 @@ impl Overlay {
         if self.menu.is_some() {
             self.show_menu(&ctx, pointer);
         }
-        if !self.show_bubble && self.has_windows() {
+        if !self.bubble_visible() && self.has_windows() {
             // The root is hidden: its next frame runs only when asked to, and draws the windows.
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
         }
@@ -413,6 +562,9 @@ impl Overlay {
             self.place(&ctx, disc, ppp);
         }
         self.last_disc = disc_phys.map(|disc| (disc, ppp));
+        if let Some(disc) = disc_phys {
+            self.bubble_point = Some(disc.center());
+        }
 
         let over_disc = matches!(
             (disc_phys, pointer),
@@ -1073,6 +1225,10 @@ impl Overlay {
         if let Some(id) = output.discard {
             info!("failed change {id} discarded");
             self.commands.push(Command::Discard(id));
+        }
+        if output.settings {
+            info!("settings opened from the {}", surface_name(kind));
+            self.requests.push(Request::OpenSettings);
         }
         for id in output.completed {
             debug!("task {id} completed in the {}", surface_name(kind));
