@@ -858,6 +858,7 @@ mod tests {
             responsible_uid: None,
             pending_sync: false,
             pending_due: None,
+            pending_since: None,
         }
     }
 
@@ -865,6 +866,7 @@ mod tests {
         Arc::new(Lists {
             day: day(2025, 12, 15),
             timezone: chrono_tz::Europe::Paris,
+            language: None,
             today,
             upcoming,
             pending: Vec::new(),

@@ -187,6 +187,46 @@ fn a_change_shows_at_once_and_wins_over_the_synced_field() {
 }
 
 #[test]
+fn a_row_tells_since_when_its_oldest_change_waits() {
+    let mut store = store_with_tasks(vec![task("a", on(TODAY)), task("b", on(TODAY))]);
+    let first = now() + TimeDelta::milliseconds(250);
+    store
+        .enqueue(rename("a", "Renamed"), first)
+        .expect("the change is queued");
+    store
+        .enqueue(rename("a", "Renamed again"), first + TimeDelta::seconds(3))
+        .expect("the change is queued");
+
+    let a = row(&store, "a").expect("a is listed");
+    assert_eq!(
+        a.pending_since,
+        Some(first),
+        "the oldest, to the millisecond"
+    );
+    assert_eq!(row(&store, "b").expect("b is listed").pending_since, None);
+
+    send_all(&mut store, &json!("ok"));
+    let a = row(&store, "a").expect("a is listed");
+    assert_eq!(a.pending_since, None, "an accepted change no longer waits");
+    assert!(!a.pending_sync);
+}
+
+#[test]
+fn the_lists_carry_the_account_language() {
+    let store = Store::open_in_memory().expect("the cache opens");
+    assert_eq!(store.lists(now()).expect("the lists read").language, None);
+    let store = store_with_tasks(Vec::new());
+    assert_eq!(
+        store
+            .lists(now())
+            .expect("the lists read")
+            .language
+            .as_deref(),
+        Some("en")
+    );
+}
+
+#[test]
 fn completing_hides_the_task_and_its_subtasks_unless_it_recurs() {
     let every_day = json!({"date": TODAY, "timezone": null, "string": "every day", "lang": "en", "is_recurring": true});
     let mut store = store_with_tasks(vec![

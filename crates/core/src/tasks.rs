@@ -1,6 +1,6 @@
 //! What the task lists show (docs/specs.md, section 4.5).
 
-use chrono::{NaiveDate, NaiveTime};
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use chrono_tz::Tz;
 use todoist_api::{DueDate, Priority, ProjectId, TaskId, UserId};
 
@@ -29,6 +29,9 @@ pub struct TaskRow {
     pub pending_sync: bool,
     /// A natural-language due date Todoist has not parsed yet; `due` is still the previous one.
     pub pending_due: Option<String>,
+    /// When the oldest change of the task still waiting for Todoist was made; `None` when
+    /// `pending_sync` is false.
+    pub pending_since: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +69,8 @@ pub struct Lists {
     pub day: NaiveDate,
     /// The account timezone; UTC before the first sync.
     pub timezone: Tz,
+    /// The account language, such as `en` or `fr`; `None` before the first sync.
+    pub language: Option<String>,
     pub today: TodayView,
     pub upcoming: Vec<UpcomingDay>,
     /// Quick-adds Todoist has not created yet, oldest first.

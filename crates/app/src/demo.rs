@@ -213,6 +213,7 @@ pub fn sample_lists(today: NaiveDate, timezone: Tz) -> Lists {
     Lists {
         day: today,
         timezone,
+        language: None,
         today: TodayView {
             overdue: vec![
                 sample(
@@ -306,6 +307,7 @@ fn sample(
         responsible_uid: None,
         pending_sync: false,
         pending_due: None,
+        pending_since: None,
     }
 }
 

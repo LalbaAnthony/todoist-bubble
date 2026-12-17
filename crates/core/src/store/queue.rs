@@ -226,7 +226,7 @@ fn due_update(due: &DueChange, lang: &str) -> DueUpdate {
 }
 
 pub(super) fn time_text(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Secs, true)
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 pub(super) fn parse_time(text: &str) -> Result<DateTime<Utc>, StoreError> {

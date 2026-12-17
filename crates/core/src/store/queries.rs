@@ -7,6 +7,7 @@ use chrono_tz::Tz;
 use rusqlite::{Connection, OptionalExtension, params};
 use todoist_api::{DueDate, Priority, ProjectId, SyncToken, TaskId, User, UserId};
 
+use super::queue::parse_time;
 use super::{Store, StoreError, parse_timezone};
 use crate::day::due_time;
 use crate::tasks::{Lists, TaskDue, TaskRow, TodayView, UPCOMING_DAYS, UpcomingDay};
@@ -105,10 +106,12 @@ impl Store {
     /// Both tabs at `now`, with the day and the timezone they follow, the tasks not parsed yet
     /// and the failed changes.
     pub fn lists(&self, now: DateTime<Utc>) -> Result<Lists, StoreError> {
-        let timezone = self.user()?.map_or(Tz::UTC, |user| user.timezone);
+        let user = self.user()?;
+        let timezone = user.as_ref().map_or(Tz::UTC, |user| user.timezone);
         Ok(Lists {
             day: local_day(now, timezone),
             timezone,
+            language: user.map(|user| user.lang),
             today: self.today(now)?,
             upcoming: self.upcoming(now)?,
             pending: self.pending_tasks()?,
@@ -190,6 +193,7 @@ struct TaskColumns {
     day_order: i64,
     pending_sync: bool,
     pending_due: Option<String>,
+    pending_since: Option<String>,
 }
 
 /// The tasks the lists show, due from `from` (or any earlier day) to `to`: open, not completed
@@ -204,7 +208,10 @@ fn visible_tasks(
         "SELECT i.id, i.content, i.description, i.priority, i.project_id, p.name, i.labels,
                 i.parent_id, parent.content, i.responsible_uid, i.due_date, i.due_timezone,
                 i.due_string, i.due_lang, i.due_is_recurring, i.due_day, i.day_order,
-                i.pending_sync, i.pending_due
+                i.pending_sync, i.pending_due,
+                (SELECT o.created_at FROM operations AS o
+                 WHERE o.task_id = i.id AND o.state IN ('queued', 'in_flight', 'uncertain')
+                 ORDER BY o.id LIMIT 1)
          FROM items AS i
          LEFT JOIN projects AS p ON p.id = i.project_id
          LEFT JOIN items AS parent ON parent.id = i.parent_id
@@ -241,6 +248,7 @@ fn visible_tasks(
                     day_order: row.get(16)?,
                     pending_sync: row.get(17)?,
                     pending_due: row.get(18)?,
+                    pending_since: row.get(19)?,
                 })
             },
         )?
@@ -295,6 +303,11 @@ fn visible_task(columns: TaskColumns, timezone: Tz) -> Result<VisibleTask, Store
             responsible_uid: columns.responsible_uid.map(UserId::new),
             pending_sync: columns.pending_sync,
             pending_due: columns.pending_due,
+            pending_since: columns
+                .pending_since
+                .as_deref()
+                .map(parse_time)
+                .transpose()?,
         },
         day,
         day_order: columns.day_order,
