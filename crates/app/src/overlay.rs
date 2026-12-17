@@ -212,7 +212,7 @@ impl Overlay {
         let look = BubbleLook {
             size: self.size,
             badge: bubble::badge_text(snapshot.badge_count),
-            status: StatusMark::of(snapshot.failed, snapshot.offline),
+            status: StatusMark::of(snapshot),
             hovered: over_disc || dragging,
             pressed: self.press.as_ref().is_some_and(|press| !press.dragging),
         };

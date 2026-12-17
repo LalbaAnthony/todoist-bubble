@@ -1,7 +1,7 @@
 //! The bubble's look (docs/specs.md, section 4.2; docs/design.md, Components): the disc and its
 //! mark, the badge and the status dot.
 
-use bubble_core::BubbleSize;
+use bubble_core::{Auth, BubbleSize, Snapshot};
 use eframe::egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke, Vec2};
 
 use crate::theme::{
@@ -53,14 +53,19 @@ pub enum StatusMark {
     Offline,
     /// Changes failed: it wins over offline (lot 7b decision).
     Failed,
+    /// Todoist refuses the token: it wins over the others, in `danger` (lot 8 decision).
+    AuthError,
 }
 
 impl StatusMark {
-    /// The dot for the engine's state: failed changes first, then offline.
-    pub fn of(failed: u32, offline: bool) -> Option<Self> {
-        if failed > 0 {
+    /// The dot for the engine's state: the authentication error first, then failed changes, then
+    /// offline.
+    pub fn of(snapshot: &Snapshot) -> Option<Self> {
+        if snapshot.auth == Auth::Refused {
+            Some(Self::AuthError)
+        } else if snapshot.failed > 0 {
             Some(Self::Failed)
-        } else if offline {
+        } else if snapshot.offline {
             Some(Self::Offline)
         } else {
             None
@@ -109,6 +114,7 @@ pub fn paint(painter: &Painter, center: Pos2, look: &BubbleLook, tokens: &Tokens
         let color = match status {
             StatusMark::Offline => tokens.color.status_offline,
             StatusMark::Failed => tokens.color.status_failed,
+            StatusMark::AuthError => tokens.color.danger,
         };
         paint_status_dot(painter, disc, color, tokens);
     }
@@ -182,10 +188,22 @@ mod tests {
     }
 
     #[test]
-    fn failed_changes_win_over_offline() {
-        assert_eq!(StatusMark::of(0, false), None);
-        assert_eq!(StatusMark::of(0, true), Some(StatusMark::Offline));
-        assert_eq!(StatusMark::of(2, true), Some(StatusMark::Failed));
-        assert_eq!(StatusMark::of(1, false), Some(StatusMark::Failed));
+    fn the_authentication_error_wins_then_failed_changes_then_offline() {
+        let state = |auth, failed, offline| Snapshot {
+            auth,
+            syncing: false,
+            offline,
+            last_synced_at: None,
+            last_error: None,
+            badge_count: 0,
+            queued: 0,
+            failed,
+        };
+        let of = |auth, failed, offline| StatusMark::of(&state(auth, failed, offline));
+        assert_eq!(of(Auth::SignedIn, 0, false), None);
+        assert_eq!(of(Auth::SignedIn, 0, true), Some(StatusMark::Offline));
+        assert_eq!(of(Auth::SignedIn, 2, true), Some(StatusMark::Failed));
+        assert_eq!(of(Auth::SignedIn, 1, false), Some(StatusMark::Failed));
+        assert_eq!(of(Auth::Refused, 1, true), Some(StatusMark::AuthError));
     }
 }

@@ -436,6 +436,13 @@ impl Gallery {
                 },
             ),
             (
+                "M, token refused",
+                BubbleLook {
+                    status: Some(StatusMark::AuthError),
+                    ..rest(BubbleSize::M, Some("5"))
+                },
+            ),
+            (
                 "M, hover",
                 BubbleLook {
                     hovered: true,
