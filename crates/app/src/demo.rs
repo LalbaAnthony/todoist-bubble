@@ -167,7 +167,7 @@ pub fn sample_store(now: DateTime<Utc>, language: &str) -> Result<Store, String>
 }
 
 /// The mockups' tasks around `today` as a full sync: two overdue, five due today, six in the next
-/// days.
+/// days; with a subproject and personal labels for the editor's lists.
 fn sample_sync(today: NaiveDate, language: &str) -> Value {
     let day = |offset: i64| {
         let shifted = if offset < 0 {
@@ -178,13 +178,15 @@ fn sample_sync(today: NaiveDate, language: &str) -> Value {
         shifted.unwrap_or(today)
     };
     let projects = [
-        ("inbox", "Inbox"),
-        ("work", "Work"),
-        ("personal", "Personal"),
-        ("home", "Home"),
-        ("side", "Side projects"),
-        ("health", "Health"),
+        ("inbox", "Inbox", None),
+        ("work", "Work", None),
+        ("personal", "Personal", None),
+        ("home", "Home", None),
+        ("side", "Side projects", None),
+        ("release", "Release", Some("side")),
+        ("health", "Health", None),
     ];
+    let labels = ["code", "errands", "groceries", "calls", "waiting"];
     let samples = [
         Sample::new("Send the Q4 expense report", 1, "work", day(-1)).at("17:00"),
         Sample::new("Renew passport photos", 2, "personal", day(-3)).labelled("errands"),
@@ -204,6 +206,8 @@ fn sample_sync(today: NaiveDate, language: &str) -> Value {
             today,
         )
         .at("11:00")
+        .described("Ask for a Friday afternoon slot.")
+        .labelled("calls")
         .ordered(2),
         Sample::new("Water the plants", 4, "home", today)
             .recurring()
@@ -249,17 +253,28 @@ fn sample_sync(today: NaiveDate, language: &str) -> Value {
         "projects": projects
             .iter()
             .enumerate()
-            .map(|(order, (id, name))| json!({
+            .map(|(order, (id, name, parent))| json!({
                 "id": id,
                 "name": name,
                 "color": "charcoal",
-                "parent_id": null,
+                "parent_id": parent,
                 "child_order": order,
                 "is_archived": false,
                 "is_deleted": false
             }))
             .collect::<Vec<_>>(),
-        "labels": [],
+        "labels": labels
+            .iter()
+            .enumerate()
+            .map(|(order, name)| json!({
+                "id": format!("label-{name}"),
+                "name": name,
+                "color": "charcoal",
+                "item_order": order,
+                "is_deleted": false,
+                "is_favorite": false
+            }))
+            .collect::<Vec<_>>(),
         "items": items
     })
 }
@@ -267,6 +282,7 @@ fn sample_sync(today: NaiveDate, language: &str) -> Value {
 /// One sample task: `priority` is the UI number, 1 for `p1`.
 struct Sample {
     title: &'static str,
+    description: &'static str,
     priority: u8,
     project: &'static str,
     day: Option<NaiveDate>,
@@ -288,6 +304,7 @@ impl Sample {
     fn undated(title: &'static str, priority: u8, project: &'static str) -> Self {
         Self {
             title,
+            description: "",
             priority,
             project,
             day: None,
@@ -307,6 +324,11 @@ impl Sample {
 
     fn recurring(mut self) -> Self {
         self.recurring = true;
+        self
+    }
+
+    fn described(mut self, description: &'static str) -> Self {
+        self.description = description;
         self
     }
 
@@ -348,7 +370,7 @@ impl Sample {
             "section_id": null,
             "parent_id": self.parent,
             "content": self.title,
-            "description": "",
+            "description": self.description,
             "priority": 5 - self.priority,
             "due": due,
             "labels": self.labels,
