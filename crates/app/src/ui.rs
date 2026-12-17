@@ -25,7 +25,7 @@ const APP_NAME: &str = "Bubble for Todoist";
 pub struct Repaint(Arc<OnceLock<egui::Context>>);
 
 impl Repaint {
-    fn set(&self, ctx: &egui::Context) {
+    pub fn set(&self, ctx: &egui::Context) {
         if self.0.set(ctx.clone()).is_err() {
             debug!("the repaint context was already set");
         }

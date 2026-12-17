@@ -1,41 +1,75 @@
-//! `todoist-bubble --demo`: the real bubble and panel with sample tasks, a developer tool. It reads
-//! no settings, keyring or cache and never syncs: the bubble starts at the bottom-right corner, its
-//! position and the panel size last until it quits, and opening the panel runs a fake 1.5 s sync.
-//! The theme and the language follow the OS; the sample day is today in UTC.
+//! `todoist-bubble --demo`: the real bubble, panel and engine with sample tasks, a developer tool.
+//! It reads no settings, keyring or cache and never reaches Todoist: the engine runs without a
+//! token on a cache in memory filled with the samples, so changes wait in its queue and the panel
+//! always shows the offline state. The bubble starts at the bottom-right corner; its position and
+//! the panel size last until it quits. The theme and the language follow the OS, the Todoist
+//! account's language follows the UI's, and the sample day is today in UTC.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
+use std::time::Duration;
 
 use bubble_core::{
-    Auth, BubbleSize, Command, Language, Lists, LogLevel, Snapshot, TaskDue, TaskRow, Theme,
-    TodayView, UPCOMING_DAYS, UpcomingDay,
+    BubbleSize, Engine, EngineConfig, EngineHandle, Event, Language, LogLevel, Notify, Store,
+    Theme, TokenVault,
 };
-use chrono::{Days, NaiveDate, NaiveTime, Utc};
-use chrono_tz::Tz;
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use eframe::egui::{self, Color32};
-use todoist_api::{DueDate, Priority, ProjectId, TaskId};
-use tracing::{debug, info};
+use serde_json::{Value, json};
+use todoist_api::{ApiToken, SyncResponse};
+use tracing::{debug, error, info};
 
 use crate::i18n::{self, I18n, Locale};
 use crate::overlay::{self, Overlay};
 use crate::platform::{self, Platform};
+use crate::ui::Repaint;
 use crate::ui_state::UiState;
 use crate::{fonts, logging, theme};
 
 const TITLE: &str = "Bubble for Todoist demo";
-/// The fake sync that opening the panel starts: longer than the footer's 1 s threshold.
-const FAKE_SYNC: Duration = Duration::from_millis(1500);
+const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub fn run() -> eframe::Result {
+pub fn run() -> Result<(), String> {
     logging::init_stderr(LogLevel::Debug);
     let system_fonts = fonts::load();
     let mode = theme::resolve(Theme::System, theme::detect_os_mode);
     let locale = Locale::resolve(Language::System, i18n::os_locale);
     let animations = platform::animations_enabled();
     info!("demo: {mode:?} theme, {locale:?} language, animations {animations}");
+
+    let store = sample_store(Utc::now(), locale.code())?;
+    let repaint = Repaint::default();
+    let notify: Notify = {
+        let repaint = repaint.clone();
+        Arc::new(move || repaint.request())
+    };
+    let (engine, handle) = Engine::new(
+        store,
+        None,
+        EngineConfig::default(),
+        Arc::new(NoVault),
+        notify,
+    )
+    .map_err(|err| format!("cannot start the engine: {err}"))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("cannot start the engine: {err}"))?;
+    let (stopped_sender, stopped) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("engine".to_owned())
+        .spawn(move || {
+            runtime.block_on(engine.run());
+            runtime.shutdown_timeout(ENGINE_STOP_TIMEOUT);
+            if stopped_sender.send(()).is_err() {
+                debug!("demo: quit before the engine stopped");
+            }
+        })
+        .map_err(|err| format!("cannot start the engine: {err}"))?;
+
     let platform = Platform::new();
     let size = BubbleSize::M;
-    eframe::run_native(
+    let result = eframe::run_native(
         TITLE,
         crate::native_options(overlay::root_builder(size)),
         Box::new(move |creation_context| {
@@ -43,6 +77,7 @@ pub fn run() -> eframe::Result {
                 .egui_ctx
                 .set_fonts(system_fonts.definitions);
             theme::apply(&creation_context.egui_ctx, mode);
+            repaint.set(&creation_context.egui_ctx);
             let overlay = Overlay::new(
                 platform,
                 I18n::new(locale),
@@ -50,64 +85,40 @@ pub fn run() -> eframe::Result {
                 animations,
                 UiState::default(),
             );
-            Ok(Box::new(Demo::new(overlay)))
+            Ok(Box::new(Demo {
+                overlay,
+                engine: handle,
+            }))
         }),
-    )
+    );
+    // The app is gone with its engine handle: the engine stops at its next step.
+    match stopped.recv_timeout(ENGINE_STOP_TIMEOUT) {
+        Ok(()) => debug!("demo: the engine stopped"),
+        Err(RecvTimeoutError::Timeout) => error!("demo: the engine did not stop in time"),
+        Err(RecvTimeoutError::Disconnected) => error!("demo: the engine thread failed"),
+    }
+    result.map_err(|err| err.to_string())
+}
+
+/// The demo never signs in: there is no token to store.
+struct NoVault;
+
+impl TokenVault for NoVault {
+    fn save(&self, _token: &ApiToken) -> Result<(), String> {
+        Err("the demo stores no token".to_owned())
+    }
 }
 
 struct Demo {
     overlay: Overlay,
-    lists: Arc<Lists>,
-    snapshot: Snapshot,
-    sync_ends_at: Option<Instant>,
+    engine: EngineHandle,
 }
 
 impl Demo {
-    fn new(overlay: Overlay) -> Self {
-        let timezone = chrono_tz::UTC;
-        let now = Utc::now();
-        let lists = Arc::new(sample_lists(now.date_naive(), timezone));
-        let badge_count = lists.today.overdue.len() + lists.today.today.len();
-        Self {
-            overlay,
-            lists,
-            snapshot: Snapshot {
-                auth: Auth::SignedIn,
-                syncing: false,
-                offline: false,
-                last_synced_at: Some(now),
-                last_error: None,
-                badge_count: u32::try_from(badge_count).unwrap_or(u32::MAX),
-                queued: 0,
-                failed: 0,
-            },
-            sync_ends_at: None,
-        }
-    }
-
-    fn run_commands(&mut self) {
+    fn send_commands(&mut self) {
         for command in self.overlay.take_commands() {
-            match command {
-                Command::SendLists | Command::WatchLists(true) => {
-                    self.overlay.set_lists(Arc::clone(&self.lists));
-                }
-                Command::SyncNow => {
-                    self.snapshot.syncing = true;
-                    self.sync_ends_at = Some(Instant::now() + FAKE_SYNC);
-                }
-                Command::WatchLists(false) => {}
-                Command::SaveUiState { key, value } => {
-                    debug!("demo: UI state {key:?} = {value} kept in memory only");
-                }
-                Command::SignIn(_) => {}
-                change @ (Command::QuickAdd(_)
-                | Command::Update { .. }
-                | Command::Move { .. }
-                | Command::Close(_)
-                | Command::Retry(_)
-                | Command::Discard(_)) => {
-                    debug!("demo: {change:?} ignored, the demo keeps no queue");
-                }
+            if self.engine.commands.send(command).is_err() {
+                error!("demo: the engine stopped, a command is lost");
             }
         }
     }
@@ -118,23 +129,46 @@ impl eframe::App for Demo {
         Color32::TRANSPARENT.to_normalized_gamma_f32()
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if self
-            .sync_ends_at
-            .is_some_and(|ends_at| Instant::now() >= ends_at)
-        {
-            self.sync_ends_at = None;
-            self.snapshot.syncing = false;
-            self.snapshot.last_synced_at = Some(Utc::now());
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        loop {
+            match self.engine.events.try_recv() {
+                Ok(Event::Lists(lists)) => self.overlay.set_lists(lists),
+                Ok(event) => debug!("demo: {event:?} ignored"),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    error!("demo: the engine stopped");
+                    break;
+                }
+            }
         }
-        self.run_commands();
-        self.overlay.ui(ui, &self.snapshot);
-        self.run_commands();
+        self.send_commands();
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let mut snapshot = self.engine.snapshots.borrow().clone();
+        // Without a token the engine never reaches Todoist: the demo shows it as offline.
+        snapshot.offline = true;
+        self.overlay.ui(ui, &snapshot);
+        self.send_commands();
     }
 }
 
-/// The mockups' tasks around `today`: two overdue, five due today, six in the next days.
-pub fn sample_lists(today: NaiveDate, timezone: Tz) -> Lists {
+/// A cache in memory holding the samples around `now`, read by an account in `language`, such
+/// as `en`, in UTC.
+pub fn sample_store(now: DateTime<Utc>, language: &str) -> Result<Store, String> {
+    let response: SyncResponse = serde_json::from_value(sample_sync(now.date_naive(), language))
+        .map_err(|err| format!("invalid sample sync: {err}"))?;
+    let mut store =
+        Store::open_in_memory().map_err(|err| format!("cannot open the sample cache: {err}"))?;
+    store
+        .apply_sync(&response, now, &[])
+        .map_err(|err| format!("cannot fill the sample cache: {err}"))?;
+    Ok(store)
+}
+
+/// The mockups' tasks around `today` as a full sync: two overdue, five due today, six in the next
+/// days.
+fn sample_sync(today: NaiveDate, language: &str) -> Value {
     let day = |offset: i64| {
         let shifted = if offset < 0 {
             today.checked_sub_days(Days::new(offset.unsigned_abs()))
@@ -143,213 +177,232 @@ pub fn sample_lists(today: NaiveDate, timezone: Tz) -> Lists {
         };
         shifted.unwrap_or(today)
     };
-    let time = |hour, minute| NaiveTime::from_hms_opt(hour, minute, 0);
-    let upcoming_tasks = [
-        (
-            1,
-            sample(
-                "Collect topics for the team retro",
-                Priority::P2,
-                day(1),
-                time(10, 0),
-                "Work",
-            ),
-        ),
-        (
-            1,
-            sample(
-                "Pick up the bike from the repair shop",
-                Priority::P4,
-                day(1),
-                None,
-                "Personal",
-            )
-            .labelled("errands"),
-        ),
-        (
-            2,
-            sample(
-                "Pay the electricity bill",
-                Priority::P1,
-                day(2),
-                None,
-                "Home",
-            )
-            .recurring(),
-        ),
-        (
-            3,
-            sample(
-                "Prepare the offline queue demo",
-                Priority::P3,
-                day(3),
-                time(14, 0),
-                "Side projects",
-            )
-            .under("Ship v0.1"),
-        ),
-        (
-            5,
-            sample(
-                "Long run, 12 km",
-                Priority::P4,
-                day(5),
-                time(8, 0),
-                "Health",
-            )
-            .recurring(),
-        ),
-        (
-            7,
-            sample(
-                "Book train tickets for the holidays",
-                Priority::P2,
-                day(7),
-                None,
-                "Personal",
-            ),
-        ),
+    let projects = [
+        ("inbox", "Inbox"),
+        ("work", "Work"),
+        ("personal", "Personal"),
+        ("home", "Home"),
+        ("side", "Side projects"),
+        ("health", "Health"),
     ];
-    Lists {
-        day: today,
-        timezone,
-        language: None,
-        today: TodayView {
-            overdue: vec![
-                sample(
-                    "Send the Q4 expense report",
-                    Priority::P1,
-                    day(-1),
-                    time(17, 0),
-                    "Work",
-                ),
-                sample(
-                    "Renew passport photos",
-                    Priority::P2,
-                    day(-3),
-                    None,
-                    "Personal",
-                )
-                .labelled("errands"),
-            ],
-            today: vec![
-                sample(
-                    "Review pull request #128 for the sync engine",
-                    Priority::P1,
-                    today,
-                    time(9, 30),
-                    "Work",
-                )
-                .labelled("code"),
-                sample(
-                    "Call the dentist to move the appointment",
-                    Priority::P3,
-                    today,
-                    time(11, 0),
-                    "Personal",
-                ),
-                sample("Water the plants", Priority::P4, today, None, "Home").recurring(),
-                sample(
-                    "Draft the release notes",
-                    Priority::P2,
-                    today,
-                    None,
-                    "Side projects",
-                )
-                .under("Ship v0.1"),
-                sample("Buy oat milk", Priority::P4, today, None, "Inbox").labelled("groceries"),
-            ],
+    let samples = [
+        Sample::new("Send the Q4 expense report", 1, "work", day(-1)).at("17:00"),
+        Sample::new("Renew passport photos", 2, "personal", day(-3)).labelled("errands"),
+        Sample::new(
+            "Review pull request #128 for the sync engine",
+            1,
+            "work",
+            today,
+        )
+        .at("09:30")
+        .labelled("code")
+        .ordered(1),
+        Sample::new(
+            "Call the dentist to move the appointment",
+            3,
+            "personal",
+            today,
+        )
+        .at("11:00")
+        .ordered(2),
+        Sample::new("Water the plants", 4, "home", today)
+            .recurring()
+            .ordered(3),
+        Sample::new("Draft the release notes", 2, "side", today)
+            .under("ship")
+            .ordered(4),
+        Sample::new("Buy oat milk", 4, "inbox", today)
+            .labelled("groceries")
+            .ordered(5),
+        Sample::new("Collect topics for the team retro", 2, "work", day(1)).at("10:00"),
+        Sample::new(
+            "Pick up the bike from the repair shop",
+            4,
+            "personal",
+            day(1),
+        )
+        .labelled("errands"),
+        Sample::new("Pay the electricity bill", 1, "home", day(2)).recurring(),
+        Sample::new("Prepare the offline queue demo", 3, "side", day(3))
+            .at("14:00")
+            .under("ship"),
+        Sample::new("Long run, 12 km", 4, "health", day(5))
+            .at("08:00")
+            .recurring(),
+        Sample::new("Book train tickets for the holidays", 2, "personal", day(7)),
+    ];
+    let mut items: Vec<Value> = samples
+        .iter()
+        .enumerate()
+        .map(|(index, sample)| sample.item(&format!("demo-{index}"), language))
+        .collect();
+    items.push(Sample::undated("Ship v0.1", 4, "side").item("ship", language));
+    json!({
+        "sync_token": "demo",
+        "full_sync": true,
+        "user": {
+            "id": "demo",
+            "lang": language,
+            "inbox_project_id": "inbox",
+            "tz_info": {"timezone": "UTC", "gmt_string": "+00:00", "hours": 0, "minutes": 0, "is_dst": 0}
         },
-        upcoming: (1..=i64::from(UPCOMING_DAYS))
-            .map(|offset| UpcomingDay {
-                day: day(offset),
-                tasks: upcoming_tasks
-                    .iter()
-                    .filter(|(on, _)| *on == offset)
-                    .map(|(_, task)| task.clone())
-                    .collect(),
-            })
-            .collect(),
-        pending: Vec::new(),
-        failed: Vec::new(),
+        "projects": projects
+            .iter()
+            .enumerate()
+            .map(|(order, (id, name))| json!({
+                "id": id,
+                "name": name,
+                "color": "charcoal",
+                "parent_id": null,
+                "child_order": order,
+                "is_archived": false,
+                "is_deleted": false
+            }))
+            .collect::<Vec<_>>(),
+        "labels": [],
+        "items": items
+    })
+}
+
+/// One sample task: `priority` is the UI number, 1 for `p1`.
+struct Sample {
+    title: &'static str,
+    priority: u8,
+    project: &'static str,
+    day: Option<NaiveDate>,
+    time: Option<&'static str>,
+    recurring: bool,
+    labels: Vec<&'static str>,
+    parent: Option<&'static str>,
+    day_order: i64,
+}
+
+impl Sample {
+    fn new(title: &'static str, priority: u8, project: &'static str, day: NaiveDate) -> Self {
+        Self {
+            day: Some(day),
+            ..Self::undated(title, priority, project)
+        }
     }
-}
 
-fn sample(
-    title: &str,
-    priority: Priority,
-    day: NaiveDate,
-    time: Option<NaiveTime>,
-    project: &str,
-) -> TaskRow {
-    let date = match time {
-        Some(time) => DueDate::Floating(day.and_time(time)),
-        None => DueDate::Date(day),
-    };
-    TaskRow {
-        id: TaskId::new(title),
-        content: title.to_owned(),
-        description: String::new(),
-        priority,
-        due: Some(TaskDue {
-            date,
-            day,
-            time,
-            is_recurring: false,
-            string: String::new(),
-            lang: "en".to_owned(),
-        }),
-        project_id: ProjectId::new(project),
-        project_name: Some(project.to_owned()),
-        labels: Vec::new(),
-        parent_id: None,
-        parent_content: None,
-        responsible_uid: None,
-        pending_sync: false,
-        pending_due: None,
-        pending_since: None,
+    fn undated(title: &'static str, priority: u8, project: &'static str) -> Self {
+        Self {
+            title,
+            priority,
+            project,
+            day: None,
+            time: None,
+            recurring: false,
+            labels: Vec::new(),
+            parent: None,
+            day_order: -1,
+        }
     }
-}
 
-trait SampleTask {
-    fn labelled(self, label: &str) -> Self;
-    fn recurring(self) -> Self;
-    fn under(self, parent: &str) -> Self;
-}
-
-impl SampleTask for TaskRow {
-    fn labelled(mut self, label: &str) -> Self {
-        self.labels.push(label.to_owned());
+    /// Due at this time, `HH:MM`, floating.
+    fn at(mut self, time: &'static str) -> Self {
+        self.time = Some(time);
         self
     }
 
     fn recurring(mut self) -> Self {
-        if let Some(due) = &mut self.due {
-            due.is_recurring = true;
-        }
+        self.recurring = true;
         self
     }
 
-    fn under(mut self, parent: &str) -> Self {
-        self.parent_id = Some(TaskId::new(parent));
-        self.parent_content = Some(parent.to_owned());
+    fn labelled(mut self, label: &'static str) -> Self {
+        self.labels.push(label);
         self
+    }
+
+    fn under(mut self, parent: &'static str) -> Self {
+        self.parent = Some(parent);
+        self
+    }
+
+    /// Its place in the day, as set in Todoist's Today view.
+    fn ordered(mut self, day_order: i64) -> Self {
+        self.day_order = day_order;
+        self
+    }
+
+    /// The task as the Sync API sends it, with the priority inverted.
+    fn item(&self, id: &str, language: &str) -> Value {
+        let due = self.day.map(|day| {
+            let date = match self.time {
+                Some(time) => format!("{day}T{time}:00"),
+                None => day.to_string(),
+            };
+            json!({
+                "date": date,
+                "timezone": null,
+                "string": if self.recurring { "every day" } else { "" },
+                "lang": language,
+                "is_recurring": self.recurring
+            })
+        });
+        json!({
+            "id": id,
+            "user_id": "demo",
+            "project_id": self.project,
+            "section_id": null,
+            "parent_id": self.parent,
+            "content": self.title,
+            "description": "",
+            "priority": 5 - self.priority,
+            "due": due,
+            "labels": self.labels,
+            "child_order": 1,
+            "day_order": self.day_order,
+            "checked": false,
+            "is_deleted": false,
+            "responsible_uid": null,
+            "added_by_uid": "demo",
+            "added_at": "2025-01-01T08:00:00.000000Z"
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use chrono::TimeZone;
+
     use super::*;
 
     #[test]
     fn the_samples_fill_both_tabs() {
-        let today = NaiveDate::from_ymd_opt(2025, 12, 15).expect("valid test date");
-        let lists = sample_lists(today, chrono_tz::UTC);
+        let now = Utc
+            .with_ymd_and_hms(2025, 12, 15, 8, 0, 0)
+            .single()
+            .expect("valid test instant");
+        let store = sample_store(now, "fr").expect("the samples load");
+        let lists = store.lists(now).expect("the lists read");
+        assert_eq!(lists.language.as_deref(), Some("fr"));
         assert_eq!(lists.today.overdue.len(), 2);
-        assert_eq!(lists.today.today.len(), 5);
+        let today: Vec<&str> = lists
+            .today
+            .today
+            .iter()
+            .map(|task| task.content.as_str())
+            .collect();
+        assert_eq!(
+            today,
+            [
+                "Review pull request #128 for the sync engine",
+                "Call the dentist to move the appointment",
+                "Water the plants",
+                "Draft the release notes",
+                "Buy oat milk"
+            ]
+        );
+        assert_eq!(
+            lists.today.today[3].parent_content.as_deref(),
+            Some("Ship v0.1")
+        );
         assert_eq!(lists.upcoming.len(), 7);
         assert!(lists.upcoming[3].tasks.is_empty(), "a day with nothing due");
         let upcoming: usize = lists.upcoming.iter().map(|day| day.tasks.len()).sum();
         assert_eq!(upcoming, 6);
+        assert_eq!(store.badge_count(now).expect("the badge counts"), 7);
     }
 }

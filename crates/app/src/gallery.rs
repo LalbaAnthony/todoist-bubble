@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bubble_core::{Auth, BubbleSize, Lists, LogLevel, SignInFailure, Snapshot, TodayView};
-use chrono::{NaiveDate, TimeZone, Utc};
+use chrono::{TimeZone, Utc};
 use eframe::egui::{
     Align, Color32, CornerRadius, Frame, Grid, Layout, Margin, Pos2, Rect, ScrollArea, Sense,
     Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder,
@@ -22,6 +22,7 @@ use crate::theme::{self, Mode, Palette, Tokens, TypeToken};
 use crate::ui_state::Tab;
 use crate::widgets::{self, Button, Dropdown, Field, Segmented, State, Switch, icon};
 use crate::{demo, fonts, stderr_log};
+use tracing::error;
 
 const TITLE: &str = "Bubble for Todoist widget gallery";
 /// Width of a field or a dropdown in the gallery.
@@ -635,11 +636,25 @@ fn previews(ui: &mut Ui, dialogs: &mut [(&'static str, Dialog)], i18n: &I18n) {
     }
 }
 
-/// The panel in its states, around a fixed day so that the previews do not change.
+/// The panel in its states, around a fixed moment so that the previews do not change.
 fn panel_samples() -> Vec<PanelSample> {
-    let today = NaiveDate::from_ymd_opt(2025, 12, 15).unwrap_or_default();
     let timezone = chrono_tz::UTC;
-    let full = Arc::new(demo::sample_lists(today, timezone));
+    let now = Utc
+        .with_ymd_and_hms(2025, 12, 15, 14, 10, 0)
+        .single()
+        .unwrap_or_default();
+    let lists = demo::sample_store(now, "en").and_then(|store| {
+        store
+            .lists(now)
+            .map_err(|err| format!("cannot read the sample lists: {err}"))
+    });
+    let full = match lists {
+        Ok(lists) => Arc::new(lists),
+        Err(err) => {
+            error!("gallery: {err}");
+            return Vec::new();
+        }
+    };
     let all_clear = Arc::new(Lists {
         today: TodayView::default(),
         ..(*full).clone()

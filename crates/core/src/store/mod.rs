@@ -53,7 +53,7 @@ impl Store {
         Self::migrated(conn)
     }
 
-    /// A cache that lives in memory only, for tests.
+    /// A cache that lives in memory only, for the tests, `--demo` and `--gallery`.
     pub fn open_in_memory() -> Result<Self, StoreError> {
         Self::migrated(Connection::open_in_memory()?)
     }
