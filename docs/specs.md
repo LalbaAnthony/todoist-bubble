@@ -64,12 +64,12 @@ Only one instance runs at a time: launching the application again brings the run
 - A round, borderless, transparent, always-on-top window with no taskbar entry, showing the application icon.
 - Badge: the number of open tasks due today or overdue, counting only tasks assigned to the user or unassigned. Shown as `99+` above 99, hidden at 0.
 - Status marks: a red dot (the theme's `danger`) while Todoist refuses the token, an orange dot while failed changes exist, a grey dot while offline; when several apply, the first of this order shows.
-- Size: setting S, M or L (40, 52, 64 px, scaled by the OS display scaling), default M.
+- Size: setting S, M or L (40, 52, 64 px, scaled by the OS display scaling), default M. A change in the settings keeps the bubble on its edge of the work area (the side of the work area's center its disc is on) with the same vertical center, kept inside the work area, and saves that position.
 - Left click opens the panel, a second click closes it. A press followed by a move of more than 4 px is a drag.
 - Dragging moves the bubble; on release it snaps to the nearest left or right edge of the monitor's work area, keeping its vertical position.
 - The position is remembered as the monitor's system name and the disc's offset in physical pixels from the top-left corner of that monitor's work area, and kept inside the work area at startup. Without a saved position, or when that monitor is gone at startup, the bubble goes to the bottom-right corner of the primary monitor's work area.
 - Right click opens the bubble menu: the tray menu's items (4.10), drawn by the application on Windows and Linux alike, at the pointer, flipped to the left or upward when it would leave the monitor's work area. `Up` and `Down` move its highlight and `Enter` chooses; it closes on a choice, a click elsewhere or `Esc`. A right click while the panel is open closes the panel and opens the menu. Open panel opens the panel next to the bubble.
-- Hidden while the foreground window covers the whole monitor the bubble is on (fullscreen game, video, presentation), shown again afterward. The tray and the hotkey keep working.
+- Hidden while the foreground window covers the whole monitor the bubble is on (fullscreen game, video, presentation), shown again afterward, checked every 500 ms. The desktop and the taskbar never count. On Windows, a window with a title bar does not count either, so that a maximized window over an auto-hidden taskbar keeps the bubble; on X11, the window must also be in the fullscreen state (`_NET_WM_STATE_FULLSCREEN`). An open panel, hotkey overlay or bubble menu stays open, and the bubble hides once it closes. The tray and the hotkey keep working.
 - "Show bubble" toggle in the tray menu, the bubble menu and the settings, on by default. A change applies at once and is written to `settings.toml` (`show_bubble`); when the file cannot be written, the error is logged and the change holds until the application quits. When off, the application is reached through the tray and the hotkey.
 
 ### 4.3 Panel
@@ -132,28 +132,34 @@ Only one instance runs at a time: launching the application again brings the run
 
 ### 4.9 Settings window
 
-A regular, decorated window, opened from the tray menu, the bubble menu and a settings icon in the panel footer. Saved to `settings.toml`.
+Opened from the tray menu, the bubble menu and the settings button of the panel footer, or brought to the front when already open. The window is borderless, with the application's frame, its own close button and drag area, a taskbar entry and no always-on-top; it opens centered in the work area of the monitor under the pointer, 480 px wide and as tall as its content, and cannot be resized. Its title is `Settings – Bubble for Todoist`, translated, and follows a language change at once. `Esc` closes it, unless a list is open or a hotkey is being recorded. Opened from the panel, the panel closes as it loses the focus.
 
 | Setting           | Values                          | Default              |
 | ----------------- | ------------------------------- | -------------------- |
 | API token         | masked; Replace, Sign out       | entered at first run |
 | Global hotkey     | key recorder                    | `Ctrl+Alt+Space`     |
-| Start with the OS | on, off                         | on                   |
+| Start at login    | on, off                         | on                   |
 | Show bubble       | on, off                         | on                   |
 | Bubble size       | S, M, L                         | M                    |
 | Theme             | System, Light, Dark             | System               |
 | Language          | System, English, Français       | System               |
 | Log level         | error, warn, info, debug, trace | info                 |
 
-- Sign out deletes the token from the keyring and clears the local cache and queue, after a confirmation that names the number of queued changes that would be lost.
-- When the hotkey cannot be registered (taken by another application), the settings window and the tray tooltip show it; the application keeps running.
+- The settings are in four groups, one row per setting: Account (API token, then Sign out on its own row), General (Global hotkey, Start at login, Show bubble), Appearance (Bubble size, Theme, Language) and Advanced (Log level, then Open logs folder on its own row).
+- There is no Save or Cancel: a change applies at once and is written to `settings.toml`. When the file cannot be written, the error is logged, the change holds until the application quits, and `Cannot save the settings: <error>` shows under the title until a write succeeds.
+- API token: dots and the token's last 4 characters, such as `•••••••• a1b2`. Replace opens the first-run window (4.11), with its texts unchanged, while sync goes on with the stored token; a token that passes the full sync replaces it, and closing the window keeps it.
+- Sign out asks for a confirmation in its row: `N unsent changes will be lost.`, counting the queued and the failed changes, or `The local cache will be cleared.` when there are none, with Cancel and Sign out. It then deletes the token from the keyring and clears the cache and the queue, failed changes included; the UI state (bubble position, panel and overlay sizes, tab) stays. The bubble, the tray icon and the hotkey go, the settings window closes and the first-run window opens; closing it quits the application. When the keyring keeps the token, nothing changes and the row says `Cannot delete the token from the keyring: <error>`.
+- Global hotkey: a click on the recorder shows `Press a shortcut…` and suspends the current hotkey. The first valid combination is saved and registered at once: `Ctrl`, `Alt` or `Super` with a key, or `F1` to `F24` alone, among the keys `global-hotkey` reads (letters, digits, `F1` to `F24`, arrows, `Space`, `Tab`, `Backspace`, `Enter`, `Insert`, `Delete`, `Home`, `End`, `PageUp`, `PageDown` and the punctuation keys, recorded by their US position when `Shift` changes the character). `Esc`, a click elsewhere or the focus leaving the window cancels. When the OS refuses it, taken by another application, the previous hotkey works again, nothing is written and the row says `<hotkey> is already used by another application.`; the row says the same when the stored hotkey could not be registered at startup, as does the tray tooltip, and the application keeps running. The hotkey cannot be turned off.
+- Start at login writes or removes the autostart entry (6.5) at once; when the OS refuses, the switch goes back, nothing is written and the row says `Cannot change Start at login: <error>`. Every launch other than `--demo`, `--gallery` and `--spike` writes or removes the entry again to match the setting, pointing at the running executable; a failure there is only logged.
+- Show bubble, the bubble size (4.2), the theme, the language (4.13) and the log level (6.6) apply at once.
 - The refresh interval is fixed at 60 s and is not a setting.
 - `settings.toml` holds one flat key per setting, the token excepted: `hotkey` (text such as `"Ctrl+Alt+Space"`, read by the `global-hotkey` crate: modifiers among `Ctrl` or `Control`, `Alt` or `Option`, `Shift`, `Super`, `Cmd` or `Command`, then one key such as `A` or `KeyA`, `0` or `Digit0`, `Space`, `F1` to `F24`, joined by `+`, case ignored), `start_with_os`, `show_bubble`, `bubble_size` (`S`, `M`, `L`), `theme` (`system`, `light`, `dark`), `language` (`system`, `en`, `fr`) and `log_level`. The first launch writes it with the defaults, under a header and with the allowed values in a comment after each key.
+- A change edits the file in place: only the changed key is rewritten, and the comments, the order and the unknown keys stay; a missing key is added, with its comment, only when its value differs from the default. The file is written through a temporary file, and written again from the template when it is gone.
 - A missing key takes its default, and an unknown key is ignored with a warning in the log. A syntax error or an invalid value, a hotkey that cannot be read included, stops the start: an error window names the file to fix or delete.
 
 ### 4.10 Tray icon and menu
 
-- Left click opens the panel in the tray corner (4.3), or closes it when it is open. Right click opens the menu, a native OS menu: Open panel, Quick add (opens the hotkey overlay), a separator, Show bubble (check item), a separator, Open logs folder, a separator, Quit. The hotkey shows as Quick add's accelerator, unless it could not be registered. Settings joins the menu with the settings window, between Show bubble and Open logs folder.
+- Left click opens the panel in the tray corner (4.3), or closes it when it is open. Right click opens the menu, a native OS menu: Open panel, Quick add (opens the hotkey overlay), a separator, Show bubble (check item), a separator, Settings, Open logs folder, a separator, Quit. The hotkey shows as Quick add's accelerator, unless it could not be registered; the menu follows a new hotkey and a language change at once.
 - Open logs folder opens the logs folder in the file manager (Explorer on Windows, `xdg-open` on Linux). Quit closes the application.
 - The tooltip has one line per item: `Bubble for Todoist`; the badge count, `3 tasks for today` or `Nothing left for today`; then, when they apply, the footer's `Offline` with its queued changes, `Authentication error` and `N failed changes`, and `Hotkey Ctrl+Alt+Space unavailable` when the hotkey could not be registered. On Windows, the tooltip keeps the whole lines that fit in 127 characters; on Linux, the first line is the item's title and the others its tooltip text.
 - The icon is the bubble's disc and mark, drawn by the application at the system's small icon size, in the theme's colors, with the bubble's status dot (4.2) and no badge.
@@ -163,7 +169,7 @@ A regular, decorated window, opened from the tray menu, the bubble menu and a se
 - With no token in the keyring, a first-run window asks for the personal API token, with a link to the Todoist integrations settings page (`https://app.todoist.com/app/settings/integrations`).
 - The first-run window is borderless, with the application's frame, its own close button and drag area, and keeps a taskbar entry. It opens centered in the work area of the primary monitor, 420 px wide and as tall as its content, and cannot be resized. The token field is masked, with a Show/Hide text button inside its right end; the entered text is trimmed.
 - The token is checked by a full sync, while the Connect button reads `Checking…`. When it succeeds, the token is stored in the keyring and the bubble appears. Otherwise the window stays open with the reason: Todoist refused the token, Todoist cannot be reached, or the error.
-- Closing the first-run window at first launch quits the application.
+- Closing the first-run window at first launch, or after a sign-out, quits the application.
 - When the keyring is unavailable or fails (Linux without Secret Service, a Credential Manager error), at startup or when the token is stored, a window explains the requirement and the application exits.
 - Every other startup failure (a settings file that cannot be read, a cache that cannot be opened) shows an error window with the same frame, the error and a Quit button.
 - When Todoist answers HTTP 401 later on, sync and replay pause, the queue is kept and the token stays in the keyring. The first-run window comes back and says that Todoist no longer accepts the saved token; a token that passes the full sync replaces the old one and sync resumes. Closing that window only closes it: the application keeps running, paused, and the window comes back at the next launch. The bubble shows the error mark, and the panel footer offers to replace the token. An HTTP 403 refuses one change only and is handled as a permanent error (5.4).
@@ -178,8 +184,8 @@ A regular, decorated window, opened from the tray menu, the bubble menu and a se
 
 ### 4.13 Theme and language
 
-- The theme follows the OS light or dark setting, with the override in the settings. The OS setting is read once at startup (the Windows registry, the XDG desktop portal on Linux): a change made while the application runs applies at the next launch. When the OS gives no answer (no portal, no preference, an unreadable registry), the theme is dark.
-- The UI is in English and French, chosen from the OS locale with the override in the settings; any other locale falls back to English. All strings live in Fluent catalogs. Error details that come from the OS or a library stay in English, as in the log.
+- The theme follows the OS light or dark setting, with the override in the settings. The OS setting is read at startup (the Windows registry, the XDG desktop portal on Linux), and again when System is chosen in the settings: any other change made while the application runs applies at the next launch. When the OS gives no answer (no portal, no preference, an unreadable registry), the theme is dark.
+- The UI is in English and French, chosen from the OS locale with the override in the settings; any other locale falls back to English. A change of theme or language in the settings applies at once to every window. All strings live in Fluent catalogs. Error details that come from the OS or a library stay in English, as in the log.
 - Times are shown in 24-hour format in French (`09:30`) and 12-hour format in English (`9:30 AM`). Dates are abbreviated: `lun. 15 déc.` and `Mon 15 Dec` in section headers, with the full weekday name for the days after tomorrow (`Mercredi 17 déc.`, `Wednesday 17 Dec`), and `12 déc.`, `1er déc.`, `12 Dec` in rows.
 - The OS animation setting (Windows "Animation effects", GNOME "Animations" through the XDG desktop portal) is read once at startup too; when the OS gives no answer, the windows animate.
 
@@ -264,7 +270,7 @@ All crates use edition 2024 and `publish = false`. The Rust version is pinned in
 | Icons               | `egui-phosphor` (Phosphor, regular weight)                                                               |
 | HTTP                | `reqwest` with rustls and the OS certificate verifier                                                    |
 | Async runtime       | `tokio`                                                                                                  |
-| Serialization       | `serde`, `serde_json`, `toml`                                                                            |
+| Serialization       | `serde`, `serde_json`, `toml`, `toml_edit` (settings edited in place)                                    |
 | Local store         | `rusqlite` with the `bundled` feature, `rusqlite_migration`                                              |
 | Dates and timezones | `chrono`, `chrono-tz`                                                                                    |
 | Ids                 | `uuid`                                                                                                   |
@@ -315,7 +321,7 @@ One SQLite database in WAL mode. Schema migrations, written with `rusqlite_migra
 
 - A log file rotated daily in the logs folder, 7 files kept, plus stderr in debug builds or when launched from a terminal.
 - On Windows, debug builds use the console subsystem, so stderr shows in a console window; release builds use the GUI subsystem and open no console, but write to the console they were launched from, if any.
-- Level from the settings, default `info`, for the application's crates; dependencies log at that level or `warn`, whichever is lower.
+- Level from the settings, default `info`, for the application's crates; dependencies log at that level or `warn`, whichever is lower. A change in the settings applies at once.
 - Lines carry the local time with its offset; files rotate at midnight UTC and are named after the UTC date. A panic is logged before the application stops.
 - The token and the `Authorization` header are never logged. Task content is logged only at `debug` and `trace`.
 
@@ -459,6 +465,4 @@ These points were set without an explicit decision and can be changed:
 - Tasks added offline appear in a Pending section at the top of the Today tab.
 - The hotkey overlay closes on focus loss, like the panel.
 - Keyboard: in the editor, `Ctrl+Enter` saves from the description, since `Enter` there inserts a line break.
-- The settings window is a regular, decorated window, not always-on-top.
-- Sign out clears the cache and the queue after a confirmation.
 - Task content is logged only at `debug` and `trace` levels.
