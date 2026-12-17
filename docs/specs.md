@@ -53,39 +53,43 @@ The application has three entry points, all active at the same time:
 
 - The floating bubble, which opens the panel.
 - The tray icon, which opens the panel on left click and the menu on right click, on Windows and Linux alike.
-- The global hotkey, default `Ctrl+Alt+Space`, which opens the hotkey overlay.
+- The global hotkey, default `Ctrl+Alt+Space`, which opens the hotkey overlay, and closes it when it is open.
 
-Only one instance runs at a time: launching the application again brings the running instance's first-run window to the front when it is open, opens its panel otherwise, and exits. The instances meet on a named pipe on Windows and an abstract Unix socket on Linux, both per user.
+The tray icon and the hotkey come with the bubble, once the user is signed in: the first-run window has neither.
+
+Only one instance runs at a time: launching the application again brings the running instance's first-run window to the front when it is open, opens its panel otherwise, next to the bubble, or, when the bubble is hidden, in the corner of the primary monitor's work area nearest the pointer, and exits. The instances meet on a named pipe on Windows and an abstract Unix socket on Linux, both per user.
 
 ### 4.2 Floating bubble
 
 - A round, borderless, transparent, always-on-top window with no taskbar entry, showing the application icon.
 - Badge: the number of open tasks due today or overdue, counting only tasks assigned to the user or unassigned. Shown as `99+` above 99, hidden at 0.
-- Status marks: a grey dot while offline, an orange dot while failed changes exist; when both apply, the orange dot shows.
+- Status marks: a red dot (the theme's `danger`) while Todoist refuses the token, an orange dot while failed changes exist, a grey dot while offline; when several apply, the first of this order shows.
 - Size: setting S, M or L (40, 52, 64 px, scaled by the OS display scaling), default M.
 - Left click opens the panel, a second click closes it. A press followed by a move of more than 4 px is a drag.
 - Dragging moves the bubble; on release it snaps to the nearest left or right edge of the monitor's work area, keeping its vertical position.
 - The position is remembered as the monitor's system name and the disc's offset in physical pixels from the top-left corner of that monitor's work area, and kept inside the work area at startup. Without a saved position, or when that monitor is gone at startup, the bubble goes to the bottom-right corner of the primary monitor's work area.
-- Right click opens the same menu as the tray icon.
+- Right click opens the bubble menu: the tray menu's items (4.10), drawn by the application on Windows and Linux alike, at the pointer, flipped to the left or upward when it would leave the monitor's work area. `Up` and `Down` move its highlight and `Enter` chooses; it closes on a choice, a click elsewhere or `Esc`. A right click while the panel is open closes the panel and opens the menu. Open panel opens the panel next to the bubble.
 - Hidden while the foreground window covers the whole monitor the bubble is on (fullscreen game, video, presentation), shown again afterward. The tray and the hotkey keep working.
-- "Show bubble" toggle in the tray menu and in the settings, on by default. When off, the application is reached through the tray and the hotkey.
+- "Show bubble" toggle in the tray menu, the bubble menu and the settings, on by default. A change applies at once and is written to `settings.toml` (`show_bubble`); when the file cannot be written, the error is logged and the change holds until the application quits. When off, the application is reached through the tray and the hotkey.
 
 ### 4.3 Panel
 
 - Borderless, always-on-top window.
-- Opened from the bubble, it is anchored next to the bubble, on the side facing the center of the screen, kept inside the monitor's work area. Opened from the tray, it is anchored to the tray corner of the work area.
+- Opened from the bubble, it is anchored next to the bubble, on the side facing the center of the screen, kept inside the monitor's work area. Opened from the tray (a left click or Open panel), it goes in the corner of the work area nearest the pointer, on the monitor under the pointer, 8 px from the edges.
 - Layout from top to bottom: quick-add input, tabs `Today | Upcoming`, the active list, a footer with the sync status and the failed changes entry.
 - Resizable from its edges and corners, through the OS; the size is remembered and kept inside the work area. Default 380×560 px, minimum 320×400 px.
-- Closes on focus loss, on `Esc`, or on a click on the bubble.
-- Opens on the tab shown last, scrolled to the top, with the keyboard focus in the quick-add input and the lists of the cache; it starts a sync (5.2), and the lists are read again after each sync and each change while it is open.
+- Closes on focus loss, on `Esc`, or on a click on the bubble or on the tray icon.
+- Opens on the tab shown last in the panel or the hotkey overlay, scrolled to the top, with the keyboard focus in the quick-add input and the lists of the cache; it starts a sync (5.2), and the lists are read again after each sync and each change while it is open.
 
 ### 4.4 Hotkey overlay
 
-- Opened by the global hotkey, centered on the monitor under the mouse cursor, with focus in the quick-add input.
-- Same content as the panel: quick-add input, tabs `Today | Upcoming`, list, footer. Keyboard navigation: `Tab` and arrow keys move between input, tabs and rows; `Space` completes the selected task; `Enter` on a row opens its editor.
+- Opened by the global hotkey and by Quick add in the menus, centered in the work area of the monitor under the mouse cursor, with focus in the quick-add input. Borderless, always on top, without a taskbar entry.
+- Same content as the panel: quick-add input, tabs `Today | Upcoming`, list, footer; it opens like the panel (4.3), on the same last tab and with the same text not added yet, and starts a sync.
+- Keyboard navigation goes through four zones: the quick-add input, the tabs, the rows and the failed changes entry. `Tab` goes to the next zone and `Shift+Tab` to the previous one, skipping the rows when the list is empty and the entry when no change failed. `Down` in the input or on the tabs goes to the first row; `Up` and `Down` move between rows, `Up` on the first row goes back to the tabs and `Up` on the tabs to the input; `Home` and `End` go to the first and last row; `Left` and `Right` on the tabs switch tab. `Space` completes the selected task and `Enter` opens its editor; a row of the Pending section completes with `Space` and has no editor. `Enter` or `Space` on the failed changes entry opens the list. While the editor is open, `Tab` moves between its fields. A letter typed outside the input does nothing.
+- The selection follows its task when the lists change; when the task leaves the list, the row at the same place is selected, or the last one. It stays on its row after the editor closes. The panel has none of this navigation.
 - `Enter` in the quick-add input adds the task and closes the overlay.
-- Resizable, size remembered. Default 560×480 px, minimum 480×320 px.
-- Closes on focus loss and on `Esc`.
+- Resizable from its edges and corners, through the OS; the size is remembered and kept inside the work area. Default 560×480 px, minimum 480×320 px.
+- Closes on focus loss, on `Esc`, on the hotkey, or on a click on the bubble.
 
 ### 4.5 Task lists
 
@@ -103,7 +107,7 @@ Only one instance runs at a time: launching the application again brings the run
 ### 4.6 Quick-add
 
 - One-line input at the top of the panel and of the hotkey overlay. Its placeholder is `Add a task: ` followed by an example in the language of the Todoist account, which parses it: `Call the bank tomorrow 10am #Personal p2` in English, `Appeler la banque demain 10h #Perso p2` in French; for another language, and before the first sync, the placeholder is `Add a task` alone. Screen readers name it `Quick add`.
-- In the panel, `Enter` adds the task and closes the panel; on an empty or blank input it does nothing. Text not added yet is kept in memory for the next opening.
+- In the panel, `Enter` adds the task and closes the panel; on an empty or blank input it does nothing. Text not added yet is kept in memory for the next opening, of the panel or of the hotkey overlay, which share it.
 - The text is sent unchanged to Todoist's quick-add endpoint, which parses dates, `#project`, `@label` and `p1`–`p4`. Without a `#project`, the task goes to the Inbox.
 - When Todoist has not created the task 1 s later, offline or on a slow connection, it appears in the Pending section with its raw text; offline, it is sent when the connection returns.
 
@@ -144,14 +148,15 @@ A regular, decorated window, opened from the tray menu, the bubble menu and a se
 - Sign out deletes the token from the keyring and clears the local cache and queue, after a confirmation that names the number of queued changes that would be lost.
 - When the hotkey cannot be registered (taken by another application), the settings window and the tray tooltip show it; the application keeps running.
 - The refresh interval is fixed at 60 s and is not a setting.
-- `settings.toml` holds one flat key per setting, the token excepted: `hotkey` (text such as `"Ctrl+Alt+Space"`), `start_with_os`, `show_bubble`, `bubble_size` (`S`, `M`, `L`), `theme` (`system`, `light`, `dark`), `language` (`system`, `en`, `fr`) and `log_level`. The first launch writes it with the defaults, under a header and with the allowed values in a comment after each key.
-- A missing key takes its default, and an unknown key is ignored with a warning in the log. A syntax error or an invalid value stops the start: an error window names the file to fix or delete.
+- `settings.toml` holds one flat key per setting, the token excepted: `hotkey` (text such as `"Ctrl+Alt+Space"`, read by the `global-hotkey` crate: modifiers among `Ctrl` or `Control`, `Alt` or `Option`, `Shift`, `Super`, `Cmd` or `Command`, then one key such as `A` or `KeyA`, `0` or `Digit0`, `Space`, `F1` to `F24`, joined by `+`, case ignored), `start_with_os`, `show_bubble`, `bubble_size` (`S`, `M`, `L`), `theme` (`system`, `light`, `dark`), `language` (`system`, `en`, `fr`) and `log_level`. The first launch writes it with the defaults, under a header and with the allowed values in a comment after each key.
+- A missing key takes its default, and an unknown key is ignored with a warning in the log. A syntax error or an invalid value, a hotkey that cannot be read included, stops the start: an error window names the file to fix or delete.
 
 ### 4.10 Tray icon and menu
 
-- Left click opens the panel. Right click opens the menu: Open panel, Quick add (opens the hotkey overlay), Show bubble (check item), Settings, Open logs folder, Quit.
-- The tooltip shows the badge count and, when relevant, the offline state, the number of queued changes, or the authentication error.
-- The icon has offline and error variants.
+- Left click opens the panel in the tray corner (4.3), or closes it when it is open. Right click opens the menu, a native OS menu: Open panel, Quick add (opens the hotkey overlay), a separator, Show bubble (check item), a separator, Open logs folder, a separator, Quit. The hotkey shows as Quick add's accelerator, unless it could not be registered. Settings joins the menu with the settings window, between Show bubble and Open logs folder.
+- Open logs folder opens the logs folder in the file manager (Explorer on Windows, `xdg-open` on Linux). Quit closes the application.
+- The tooltip has one line per item: `Bubble for Todoist`; the badge count, `3 tasks for today` or `Nothing left for today`; then, when they apply, the footer's `Offline` with its queued changes, `Authentication error` and `N failed changes`, and `Hotkey Ctrl+Alt+Space unavailable` when the hotkey could not be registered. On Windows, the tooltip keeps the whole lines that fit in 127 characters; on Linux, the first line is the item's title and the others its tooltip text.
+- The icon is the bubble's disc and mark, drawn by the application at the system's small icon size, in the theme's colors, with the bubble's status dot (4.2) and no badge.
 
 ### 4.11 First run and authentication
 
@@ -246,10 +251,10 @@ All crates use edition 2024 and `publish = false`. The Rust version is pinned in
 
 ### 6.2 Threads
 
-- Main thread: the eframe event loop, with one viewport per window (bubble, panel, hotkey overlay, settings, first run). The Windows tray icon lives on this thread.
+- Main thread: the eframe event loop, with one viewport per window (bubble, panel, hotkey overlay, bubble menu, settings, first run). The tray icon and the hotkey registration are created on this thread; on Windows, their events arrive through its message loop.
 - Engine thread: a current-thread tokio runtime running the sync engine, the HTTP client, the timers, the single-instance listener and the only SQLite connection. Keyring calls run on its blocking pool, or on the main thread at startup.
 - The UI sends commands to the engine through a channel; the engine publishes state snapshots and events back and asks egui for a repaint. The engine keeps handling commands while a request to Todoist runs, and applies the answer when it arrives.
-- The Linux tray (ksni) and the global hotkey listener run on their own threads and forward events through channels.
+- On Linux, the tray (tray-icon's `ksni` backend) and the X11 hotkey listener run on their own threads. On both systems, tray and hotkey events go to the UI through a channel and a repaint of the main viewport.
 
 ### 6.3 Main dependencies
 
@@ -264,8 +269,7 @@ All crates use edition 2024 and `publish = false`. The Rust version is pinned in
 | Dates and timezones | `chrono`, `chrono-tz`                                                                                    |
 | Ids                 | `uuid`                                                                                                   |
 | Errors              | `thiserror` in libraries, `anyhow` in the binary                                                         |
-| Tray, Windows       | `tray-icon`                                                                                              |
-| Tray, Linux         | `ksni`                                                                                                   |
+| Tray                | `tray-icon` without its default features, with its `ksni` backend on Linux (no GTK); menus by `muda`     |
 | Global hotkey       | `global-hotkey`                                                                                          |
 | Keyring             | `keyring-core`, `windows-native-keyring-store`, `zbus-secret-service-keyring-store` (tokio, Rust crypto) |
 | Autostart           | `auto-launch`                                                                                            |
@@ -290,7 +294,7 @@ One SQLite database in WAL mode. Schema migrations, written with `rusqlite_migra
 | `labels`     | personal labels: id, name, `item_order`, raw JSON                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `operations` | queued and failed changes: id (the queue order), `uuid`, kind (`quick_add`, `item_update`, `item_move`, `item_close`), JSON payload, task id (local until its quick-add returns), state (`queued`, `in_flight`, `uncertain`, `failed`, `done`), attempts, last error, possibly-applied flag, creation, sending and update times                                                                                                                                               |
 | `id_map`     | local task id to Todoist id, with the time of the link                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `kv`         | UI state: `bubble_position` (JSON: monitor name, offset in physical pixels), `panel_size` (JSON: width and height in logical pixels), `panel_tab` (`today` or `upcoming`)                                                                                                                                                                                                                                                                                                     |
+| `kv`         | UI state: `bubble_position` (JSON: monitor name, offset in physical pixels), `panel_size` and `overlay_size` (JSON: width and height in logical pixels), `panel_tab` (`today` or `upcoming`, shared by the panel and the hotkey overlay)                                                                                                                                                                                                                                      |
 
 - A sync removes closed and deleted tasks, deleted projects and deleted labels; archived projects stay, for their names.
 - `due_day` is computed at sync time and computed again for every task when the account timezone changes.
@@ -454,9 +458,7 @@ These points were set without an explicit decision and can be changed:
 
 - Tasks added offline appear in a Pending section at the top of the Today tab.
 - The hotkey overlay closes on focus loss, like the panel.
-- Keyboard: in the hotkey overlay, `Tab` and arrows navigate, `Space` completes, `Enter` opens the editor; in the editor, `Ctrl+Enter` saves from the description, since `Enter` there inserts a line break.
-- The tray shows the count in its tooltip and has offline and error icon variants.
-- Panel anchoring at the tray corner when opened from the tray.
+- Keyboard: in the editor, `Ctrl+Enter` saves from the description, since `Enter` there inserts a line break.
 - The settings window is a regular, decorated window, not always-on-top.
 - Sign out clears the cache and the queue after a confirmation.
 - Task content is logged only at `debug` and `trace` levels.
