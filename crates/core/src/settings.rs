@@ -2,13 +2,15 @@
 //!
 //! The file has one flat key per setting. A key the app does not know is ignored and reported to
 //! the caller; a missing key takes its default; a value the app does not accept refuses the whole
-//! file. The app writes the file from a template, with the allowed values in comments.
+//! file. The app writes a new file from a template, with the allowed values in comments, and edits
+//! an existing one in place.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use toml_edit::{DocumentMut, Item, TomlError, Value};
 
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Space";
 
@@ -224,9 +226,25 @@ impl Settings {
         }
     }
 
-    /// Writes the file at `path` through a temporary file, so that a crash never leaves it half
-    /// written. Creates its folder.
+    /// Writes the settings to `path` through a temporary file, so that a crash never leaves it
+    /// half written, creating its folder. An existing file is edited in place (lot 9 decision):
+    /// see [`Settings::edit`]. A missing file is written from the template.
     pub fn save(&self, path: &Path) -> Result<(), SettingsError> {
+        let text = match fs::read_to_string(path) {
+            Ok(current) => self
+                .edit(&current)
+                .map_err(|message| SettingsError::Invalid {
+                    path: path.to_owned(),
+                    message,
+                })?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => self.to_toml(),
+            Err(source) => {
+                return Err(SettingsError::Read {
+                    path: path.to_owned(),
+                    source,
+                });
+            }
+        };
         let write_error = |source| SettingsError::Write {
             path: path.to_owned(),
             source,
@@ -237,8 +255,63 @@ impl Settings {
         let mut temporary = path.as_os_str().to_owned();
         temporary.push(".tmp");
         let temporary = PathBuf::from(temporary);
-        fs::write(&temporary, self.to_toml()).map_err(write_error)?;
+        fs::write(&temporary, text).map_err(write_error)?;
         fs::rename(&temporary, path).map_err(write_error)
+    }
+
+    /// `current`, the text of `settings.toml`, with these settings: only the keys whose value
+    /// differs are rewritten, each keeping its comment; the comments, the order and the unknown
+    /// keys stay. A missing key counts as its default: it is added, with the template's comment,
+    /// only when the setting differs from the default.
+    pub fn edit(&self, current: &str) -> Result<String, String> {
+        let mut document: DocumentMut =
+            current.parse().map_err(|err: TomlError| err.to_string())?;
+        let template: DocumentMut = self
+            .to_toml()
+            .parse()
+            .map_err(|err: TomlError| format!("the settings template does not parse: {err}"))?;
+        let defaults: DocumentMut = Self::default()
+            .to_toml()
+            .parse()
+            .map_err(|err: TomlError| format!("the settings template does not parse: {err}"))?;
+        for key in KEYS {
+            let (Some((template_key, template_item)), Some(default)) = (
+                template.as_table().get_key_value(key),
+                defaults.get(key).and_then(Item::as_value),
+            ) else {
+                return Err(format!("the settings template has no {key}"));
+            };
+            let Some(wanted) = template_item.as_value() else {
+                return Err(format!("the settings template's {key} is not a value"));
+            };
+            match document.get_mut(key) {
+                Some(item) => match item.as_value_mut() {
+                    Some(value) => {
+                        if !same_value(value, wanted) {
+                            let decor = value.decor().clone();
+                            *value = wanted.clone();
+                            *value.decor_mut() = decor;
+                        }
+                    }
+                    None => return Err(format!("{key} is not a value")),
+                },
+                None => {
+                    if !same_value(default, wanted) {
+                        document.insert_formatted(template_key, template_item.clone());
+                    }
+                }
+            }
+        }
+        Ok(document.to_string())
+    }
+}
+
+/// Whether two values of the settings are equal, whatever their formatting.
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::String(a), Value::String(b)) => a.value() == b.value(),
+        (Value::Boolean(a), Value::Boolean(b)) => a.value() == b.value(),
+        _ => false,
     }
 }
 
@@ -313,6 +386,87 @@ mod tests {
     #[test]
     fn a_wrong_type_is_refused() {
         assert!(Settings::parse("show_bubble = \"yes\"\n").is_err());
+    }
+
+    #[test]
+    fn an_edit_rewrites_only_the_changed_value_and_keeps_its_comment() {
+        let current = "# my settings\ntheme = \"system\"  # system, light or dark\n\n# mine\nshow_bubble = true # keep it\nfoo = 1\n";
+        let settings = Settings {
+            theme: Theme::Dark,
+            ..Settings::default()
+        };
+        let edited = settings.edit(current).expect("the file is edited");
+        assert_eq!(
+            edited,
+            "# my settings\ntheme = \"dark\"  # system, light or dark\n\n# mine\nshow_bubble = true # keep it\nfoo = 1\n"
+        );
+    }
+
+    #[test]
+    fn an_edit_adds_a_missing_key_only_when_it_leaves_its_default() {
+        let current = "theme = \"light\"\n";
+        let same = Settings {
+            theme: Theme::Light,
+            ..Settings::default()
+        };
+        assert_eq!(same.edit(current).expect("the file is edited"), current);
+
+        let changed = Settings {
+            theme: Theme::Light,
+            show_bubble: false,
+            ..Settings::default()
+        };
+        let edited = changed.edit(current).expect("the file is edited");
+        assert_eq!(
+            edited,
+            "theme = \"light\"\nshow_bubble = false  # true or false\n"
+        );
+        let (read, _) = Settings::parse(&edited).expect("the edited file parses");
+        assert_eq!(read, changed);
+    }
+
+    #[test]
+    fn an_edit_of_the_template_reads_back() {
+        let settings = Settings {
+            hotkey: "Ctrl+Shift+K".to_owned(),
+            start_with_os: false,
+            show_bubble: false,
+            bubble_size: BubbleSize::S,
+            theme: Theme::Light,
+            language: Language::English,
+            log_level: LogLevel::Debug,
+        };
+        let edited = settings
+            .edit(&Settings::default().to_toml())
+            .expect("the file is edited");
+        assert_eq!(edited, settings.to_toml());
+    }
+
+    #[test]
+    fn an_edit_refuses_a_file_that_does_not_parse() {
+        assert!(Settings::default().edit("theme = dark\n").is_err());
+    }
+
+    #[test]
+    fn save_edits_an_existing_file_in_place() {
+        let folder = std::env::temp_dir().join(format!(
+            "bubble-core-settings-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let path = folder.join("settings.toml");
+        fs::create_dir_all(&folder).expect("the test folder is created");
+        fs::write(&path, "# mine\nunknown = 3\n").expect("the test writes the file");
+        let settings = Settings {
+            log_level: LogLevel::Trace,
+            ..Settings::default()
+        };
+        settings.save(&path).expect("the file is saved");
+        assert_eq!(
+            fs::read_to_string(&path).expect("the file exists"),
+            "# mine\nunknown = 3\nlog_level = \"trace\"  # error, warn, info, debug or trace\n"
+        );
+        fs::remove_dir_all(&folder).expect("the test folder is removed");
     }
 
     #[test]

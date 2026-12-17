@@ -27,6 +27,8 @@ serde_json = "1.0.157"
 thiserror = "2.0.21"
 tokio = "1.54.2"
 toml = "1.2.3"
+# Edits settings.toml in place, keeping the user's comments, order and unknown keys (lot 9 decision).
+toml_edit = "0.25.21"
 tracing = "0.1.45"
 tracing-appender = "0.2.6"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["ansi", "chrono", "fmt", "std", "tracing-log"] }
