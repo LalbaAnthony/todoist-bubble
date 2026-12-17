@@ -193,13 +193,13 @@ Done when: every field can be edited online and offline, and a refused change sh
 
 Goal: the three entry points.
 
-- [ ] Global hotkey, default `Ctrl+Alt+Space`, with registration failures reported.
-- [ ] Hotkey overlay: on the monitor under the cursor, add and close on `Enter`, keyboard navigation, closed on focus loss.
-- [ ] Tray on Windows with `tray-icon`: left click opens the panel, right click opens the menu, icon variants, tooltip.
-- [ ] Tray on Linux with `ksni`: same behavior.
-- [ ] Bubble right-click menu; "Show bubble" toggle.
+- [x] Global hotkey, default `Ctrl+Alt+Space`, with registration failures reported.
+- [x] Hotkey overlay: on the monitor under the cursor, add and close on `Enter`, keyboard navigation, closed on focus loss.
+- [x] Tray on Windows with `tray-icon`: left click opens the panel, right click opens the menu, icon variants, tooltip.
+- [x] Tray on Linux with `tray-icon`'s `ksni` backend: same behavior.
+- [x] Bubble right-click menu; "Show bubble" toggle; "Open logs folder".
 
-Decision to take at the start: on Linux, a native context menu for the bubble needs GTK, which the application does not use. The options are a menu drawn with egui on Linux, or adding GTK.
+Decisions taken at the start: on Linux, a native context menu for the bubble needs GTK, which the application does not use; the bubble menu is drawn with egui on Windows and Linux, and the Linux tray uses `tray-icon`'s `ksni` backend, without GTK. Also decided: the tray icon drawn by the application in the theme's colors, the menus' items, texts and separators, Settings left out of the menus until lot 9, the tooltip's lines, the tray corner, the authentication error dot, the hotkey toggling the overlay, the tray and the hotkey only once signed in, the overlay's placement and keyboard zones, the draft and tab shared by the panel and the overlay, and an unreadable hotkey stopping the start. They are recorded in `docs/specs.md`, sections 4.1 to 4.4, 4.6, 4.9, 4.10 and 6, and in `docs/design.md`.
 
 Done when: the three entry points work on Windows and Linux.
 
@@ -211,7 +211,8 @@ Goal: every setting of specs section 4.9 and the remaining OS behaviors.
 - [ ] Hotkey recorder and re-registration.
 - [ ] Start with the OS, registered at first launch.
 - [ ] Theme, language, bubble size and log level applied at once.
-- [ ] Sign out with its confirmation; "Open logs folder".
+- [ ] Sign out with its confirmation.
+- [ ] Settings item in the tray and bubble menus, between Show bubble and Open logs folder.
 - [ ] Bubble hidden over fullscreen windows, on Windows and X11.
 
 Done when: every setting works and survives a restart, on Windows and Linux.
