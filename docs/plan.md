@@ -167,12 +167,12 @@ Done when: the tests pass in Docker and CI.
 
 Goal: adding and completing tasks, online and offline.
 
-- [ ] Quick-add input in the panel, wired to the queue.
-- [ ] Pending section for tasks not yet parsed.
-- [ ] Completion: strike-through for 1.5 s, then the row is removed; recurring tasks hidden until the next sync.
-- [ ] Pending-sync marks on rows, offline footer, offline dot on the bubble.
+- [x] Quick-add input in the panel, wired to the queue.
+- [x] Pending section for tasks not yet parsed.
+- [x] Completion: strike-through for 1.5 s, then the row is removed; recurring tasks hidden until the next sync.
+- [x] Pending-sync marks on rows, offline footer, offline dot on the bubble.
 
-Decision to take at the start: what `Enter` does in the panel's quick-add input. The spec only defines the hotkey overlay (add and close).
+Decision to take at the start: what `Enter` does in the panel's quick-add input. The spec only defines the hotkey overlay (add and close). Decided: it adds the task and closes the panel (`docs/specs.md`, section 4.6).
 
 Done when: adding and completing work online and offline, and the queue replays on reconnection.
 
