@@ -110,6 +110,54 @@ pub enum Msg {
     FooterOfflineQueued,
     FooterAuthError,
     FooterNotSynced,
+    /// Takes `title`.
+    RowEdit,
+    EditorLabel,
+    EditorTitle,
+    EditorDescription,
+    EditorDue,
+    EditorDueEmpty,
+    EditorPickDate,
+    EditorPriority,
+    /// Takes `level`: 1 to 4.
+    EditorPriorityLevel,
+    EditorProject,
+    EditorLabels,
+    EditorLabelsEmpty,
+    EditorHint,
+    EditorCancel,
+    EditorSave,
+    /// Takes `month` (`jan` to `dec`) and `year`.
+    PickerMonth,
+    /// Takes `day`: `mon` to `sun`.
+    PickerWeekday,
+    PickerPrevious,
+    PickerNext,
+    PickerTime,
+    PickerTimeHint,
+    PickerRecurring,
+    /// Takes `count`, a number.
+    FooterFailed,
+    FailedTitle,
+    FailedBack,
+    FailedKindQuickAdd,
+    /// Takes `fields`, the `FailedField` names joined.
+    FailedKindEdit,
+    /// Takes `field`: `title`, `description`, `due`, `priority` or `labels`.
+    FailedField,
+    /// Takes `project`.
+    FailedKindMove,
+    FailedKindMoveUnknown,
+    FailedKindComplete,
+    FailedDiscard,
+    FailedRetry,
+    FailedUnknownTask,
+    /// Takes `message`, Todoist's, in English.
+    FailedRefused,
+    FailedBehind,
+    FailedOtherAccount,
+    FailedNoTask,
+    FailedMaybeApplied,
     /// Takes `day`: `mon` to `sun`.
     Weekday,
     /// Takes `day`: `mon` to `sun`.
@@ -122,10 +170,14 @@ pub enum Msg {
     DateDayMonth,
     /// Takes `hour12`, `hour24`, `minute` and `period` (`am` or `pm`).
     Time,
+    /// Takes `weekday`, `day` (a number), `month` and `year`.
+    DateFull,
+    /// Takes `date` and `time`.
+    DateTime,
 }
 
 impl Msg {
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 92] = [
         Self::Close,
         Self::Quit,
         Self::SignInHeading,
@@ -171,12 +223,53 @@ impl Msg {
         Self::FooterOfflineQueued,
         Self::FooterAuthError,
         Self::FooterNotSynced,
+        Self::RowEdit,
+        Self::EditorLabel,
+        Self::EditorTitle,
+        Self::EditorDescription,
+        Self::EditorDue,
+        Self::EditorDueEmpty,
+        Self::EditorPickDate,
+        Self::EditorPriority,
+        Self::EditorPriorityLevel,
+        Self::EditorProject,
+        Self::EditorLabels,
+        Self::EditorLabelsEmpty,
+        Self::EditorHint,
+        Self::EditorCancel,
+        Self::EditorSave,
+        Self::PickerMonth,
+        Self::PickerWeekday,
+        Self::PickerPrevious,
+        Self::PickerNext,
+        Self::PickerTime,
+        Self::PickerTimeHint,
+        Self::PickerRecurring,
+        Self::FooterFailed,
+        Self::FailedTitle,
+        Self::FailedBack,
+        Self::FailedKindQuickAdd,
+        Self::FailedKindEdit,
+        Self::FailedField,
+        Self::FailedKindMove,
+        Self::FailedKindMoveUnknown,
+        Self::FailedKindComplete,
+        Self::FailedDiscard,
+        Self::FailedRetry,
+        Self::FailedUnknownTask,
+        Self::FailedRefused,
+        Self::FailedBehind,
+        Self::FailedOtherAccount,
+        Self::FailedNoTask,
+        Self::FailedMaybeApplied,
         Self::Weekday,
         Self::WeekdayShort,
         Self::MonthShort,
         Self::DateWeekdayDayMonth,
         Self::DateDayMonth,
         Self::Time,
+        Self::DateFull,
+        Self::DateTime,
     ];
 
     pub fn id(self) -> &'static str {
@@ -226,12 +319,53 @@ impl Msg {
             Self::FooterOfflineQueued => "footer-offline-queued",
             Self::FooterAuthError => "footer-auth-error",
             Self::FooterNotSynced => "footer-not-synced",
+            Self::RowEdit => "row-edit",
+            Self::EditorLabel => "editor-label",
+            Self::EditorTitle => "editor-title",
+            Self::EditorDescription => "editor-description",
+            Self::EditorDue => "editor-due",
+            Self::EditorDueEmpty => "editor-due-empty",
+            Self::EditorPickDate => "editor-pick-date",
+            Self::EditorPriority => "editor-priority",
+            Self::EditorPriorityLevel => "editor-priority-level",
+            Self::EditorProject => "editor-project",
+            Self::EditorLabels => "editor-labels",
+            Self::EditorLabelsEmpty => "editor-labels-empty",
+            Self::EditorHint => "editor-hint",
+            Self::EditorCancel => "editor-cancel",
+            Self::EditorSave => "editor-save",
+            Self::PickerMonth => "picker-month",
+            Self::PickerWeekday => "picker-weekday",
+            Self::PickerPrevious => "picker-previous",
+            Self::PickerNext => "picker-next",
+            Self::PickerTime => "picker-time",
+            Self::PickerTimeHint => "picker-time-hint",
+            Self::PickerRecurring => "picker-recurring",
+            Self::FooterFailed => "footer-failed",
+            Self::FailedTitle => "failed-title",
+            Self::FailedBack => "failed-back",
+            Self::FailedKindQuickAdd => "failed-kind-quick-add",
+            Self::FailedKindEdit => "failed-kind-edit",
+            Self::FailedField => "failed-field",
+            Self::FailedKindMove => "failed-kind-move",
+            Self::FailedKindMoveUnknown => "failed-kind-move-unknown",
+            Self::FailedKindComplete => "failed-kind-complete",
+            Self::FailedDiscard => "failed-discard",
+            Self::FailedRetry => "failed-retry",
+            Self::FailedUnknownTask => "failed-unknown-task",
+            Self::FailedRefused => "failed-refused",
+            Self::FailedBehind => "failed-behind",
+            Self::FailedOtherAccount => "failed-other-account",
+            Self::FailedNoTask => "failed-no-task",
+            Self::FailedMaybeApplied => "failed-maybe-applied",
             Self::Weekday => "weekday",
             Self::WeekdayShort => "weekday-short",
             Self::MonthShort => "month-short",
             Self::DateWeekdayDayMonth => "date-weekday-day-month",
             Self::DateDayMonth => "date-day-month",
             Self::Time => "time",
+            Self::DateFull => "date-full",
+            Self::DateTime => "date-time",
         }
     }
 
@@ -251,6 +385,13 @@ impl Msg {
         args.set("example", "Call the bank tomorrow 10am #Personal p2");
         args.set("title", "Water the plants");
         args.set("count", 3);
+        args.set("level", 1);
+        args.set("fields", "title, due date");
+        args.set("field", "due");
+        args.set("project", "Work");
+        args.set("message", "NOT_FOUND: Task not found");
+        args.set("year", "2025");
+        args.set("date", "Wed 17 Dec 2025");
         args
     }
 

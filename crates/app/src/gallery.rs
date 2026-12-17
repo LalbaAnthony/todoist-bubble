@@ -1,6 +1,7 @@
-//! `todoist-bubble --gallery`: every shared widget in each state, the bubble, the panel, the
-//! first-run and error windows, the strings, and every token of docs/design.md, in light or dark and
-//! in English or French. A developer tool: it reads no settings, keyring or cache, and its own
+//! `todoist-bubble --gallery`: every shared widget in each state, the bubble, the panel with its
+//! editor and failed changes list, the editor's lists and date picker, the first-run and error
+//! windows, the strings, and every token of docs/design.md, in light or dark and in English or
+//! French. A developer tool: it reads no settings, keyring or cache, and its own
 //! labels stay in English.
 
 use std::path::Path;
@@ -8,21 +9,27 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bubble_core::{
-    Auth, BubbleSize, Change, Lists, LogLevel, SignInFailure, Snapshot, TaskFields, TodayView,
+    Auth, BubbleSize, Change, DueChange, FailedChange, FailureReason, Lists, LogLevel, OperationId,
+    QueuedChange, SignInFailure, Snapshot, TaskFields, TaskRow, TodayView,
 };
-use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, TimeDelta, TimeZone, Utc};
 use eframe::egui::{
     Align, Color32, CornerRadius, Frame, Grid, Layout, Margin, Pos2, Rect, ScrollArea, Sense,
     Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder,
 };
-use todoist_api::{Priority, TaskId};
+use todoist_api::{Priority, ProjectId, TaskId};
 use tracing::error;
 
 use crate::bubble::{self, BubbleLook, StatusMark};
 use crate::completion::RowPhase;
 use crate::dialog::{self, Content, Dialog, ErrorText, SignInForm};
+use crate::editor::Editor;
+use crate::editor_view;
 use crate::i18n::{self, I18n, Locale, Msg};
-use crate::panel_view::{self, Check, CheckboxLook, FooterStatus, PanelData, PanelInput};
+use crate::panel_view::{
+    self, Check, CheckboxLook, FooterStatus, PanelData, PanelInput, PanelState,
+};
+use crate::picker::{self, PICKER_WIDTH, Picker, PickerContext};
 use crate::theme::{self, Mode, Palette, Tokens, TypeToken};
 use crate::ui_state::Tab;
 use crate::widgets::{self, Button, Dropdown, Field, Segmented, State, Switch, icon};
@@ -82,17 +89,23 @@ struct Gallery {
     panels: Vec<PanelSample>,
     /// The panel samples' data in the current language.
     panel_data: Option<(Locale, Vec<Option<PanelData>>)>,
+    /// The date pickers of the editor's lists section: plain, and for a recurring task with a time
+    /// that is not one.
+    pickers: [Picker; 2],
 }
 
-/// A panel preview: its lists, its footer, the tab it shows and its rows being completed.
+/// A panel preview: its lists, its footer, its state and its rows being completed.
 struct PanelSample {
     name: &'static str,
     lists: Option<Arc<Lists>>,
     footer: FooterStatus,
-    tab: Tab,
+    state: PanelState,
     offline: bool,
     completing: Vec<(TaskId, RowPhase)>,
-    draft: String,
+    /// The editor opened again on this task once closed, so that the preview stays.
+    keep_editor: Option<TaskId>,
+    /// The failed changes list opened again once closed.
+    keep_failed: bool,
 }
 
 impl Gallery {
@@ -111,6 +124,18 @@ impl Gallery {
             errors: error_samples(),
             panels: panel_samples(),
             panel_data: None,
+            pickers: [
+                Picker {
+                    month: picker::first_of_month(sample_now().date_naive()),
+                    time: String::new(),
+                    time_invalid: false,
+                },
+                Picker {
+                    month: picker::first_of_month(sample_now().date_naive()),
+                    time: "25:00".to_owned(),
+                    time_invalid: true,
+                },
+            ],
         }
     }
 
@@ -404,6 +429,13 @@ impl Gallery {
                 },
             ),
             (
+                "M, failed changes",
+                BubbleLook {
+                    status: Some(StatusMark::Failed),
+                    ..rest(BubbleSize::M, Some("5"))
+                },
+            ),
+            (
                 "M, hover",
                 BubbleLook {
                     hovered: true,
@@ -480,8 +512,21 @@ impl Gallery {
                             completing: &sample.completing,
                             now: sample_now(),
                         };
+                        if sample.state.editor.is_none()
+                            && let Some(task) = sample.keep_editor.as_ref().and_then(|id| {
+                                sample
+                                    .lists
+                                    .as_deref()
+                                    .and_then(|lists| find_task(lists, id))
+                            })
+                        {
+                            let mut editor = Editor::open(&task);
+                            editor.focus_title = false;
+                            sample.state.editor = Some(editor);
+                        }
+                        sample.state.failed_open |= sample.keep_failed;
                         ui.push_id(sample.name, |ui| {
-                            panel_view::show(ui, rect, &input, &mut sample.tab, &mut sample.draft);
+                            panel_view::show(ui, rect, &input, &mut sample.state);
                         });
                     });
                     ui.add_space(theme::WINDOW_MARGIN);
@@ -489,6 +534,86 @@ impl Gallery {
             });
             ui.add_space(theme::WINDOW_MARGIN);
         }
+    }
+
+    /// The editor's lists and date picker, open, outside a panel.
+    fn editor_lists(&mut self, ui: &mut Ui) {
+        section(ui, "Editor lists and date picker");
+        let Some(lists) = self.panels.first().and_then(|sample| sample.lists.clone()) else {
+            return;
+        };
+        let tokens = Tokens::of(ui);
+        let color = tokens.color.text_muted;
+        let width = 171.0;
+        let today = lists.day;
+        let selected = today.checked_add_days(chrono::Days::new(2));
+        let labels = ["calls".to_owned(), "errands".to_owned()];
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.label(theme::TYPE_META.rich("Projects, Personal selected", color));
+                ui.add_space(theme::SPACE_4);
+                ui.allocate_ui(Vec2::new(width, f32::INFINITY), |ui| {
+                    widgets::menu_frame(ui, tokens, width, |ui| {
+                        editor_view::projects_menu(ui, &lists.projects, &ProjectId::new("personal"))
+                    });
+                });
+            });
+            ui.add_space(theme::SPACE_10);
+            ui.vertical(|ui| {
+                ui.label(theme::TYPE_META.rich("Labels, two checked", color));
+                ui.add_space(theme::SPACE_4);
+                ui.allocate_ui(Vec2::new(width, f32::INFINITY), |ui| {
+                    widgets::menu_frame(ui, tokens, width, |ui| {
+                        editor_view::labels_menu(ui, &lists.labels, &labels)
+                    });
+                });
+            });
+            for (index, (name, recurring)) in [
+                ("Date picker", false),
+                ("Recurring task, invalid time", true),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                ui.add_space(theme::SPACE_10);
+                ui.vertical(|ui| {
+                    ui.label(theme::TYPE_META.rich(name, color));
+                    ui.add_space(theme::SPACE_4);
+                    ui.push_id(("gallery-picker", index), |ui| {
+                        ui.allocate_ui(Vec2::new(PICKER_WIDTH, f32::INFINITY), |ui| {
+                            picker::picker_ui(
+                                ui,
+                                &mut self.pickers[index],
+                                &PickerContext {
+                                    i18n: &self.i18n,
+                                    today,
+                                    start_day: lists.start_day,
+                                    selected,
+                                    recurring,
+                                },
+                            );
+                        });
+                    });
+                });
+            }
+        });
+        ui.add_space(theme::SPACE_6);
+        ui.horizontal(|ui| {
+            for (index, priority) in [Priority::P1, Priority::P2, Priority::P3, Priority::P4]
+                .into_iter()
+                .enumerate()
+            {
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(40.0, theme::FIELD_HEIGHT), Sense::hover());
+                let state = if index == 2 {
+                    State::HOVERED
+                } else {
+                    State::REST
+                };
+                editor_view::paint_priority_button(ui, rect, priority, index == 0, state);
+            }
+            ui.label(theme::TYPE_META.rich("Priority: p1 selected, p3 hovered", color));
+        });
     }
 
     fn dialogs(&mut self, ui: &mut Ui) {
@@ -536,6 +661,7 @@ impl eframe::App for Gallery {
                     self.bubbles(ui);
                     checkboxes(ui);
                     self.panels(ui);
+                    self.editor_lists(ui);
                     self.dialogs(ui);
                     self.strings(ui);
                     tokens_section(ui);
@@ -630,7 +756,7 @@ fn static_menu<T>(ui: &mut Ui, options: &[(T, String)], selected: usize, hovered
         } else {
             State::REST
         };
-        widgets::paint_menu_item(ui, row, label, index == selected, state);
+        widgets::paint_menu_item(ui, row, label, 0.0, index == selected, state);
     }
 }
 
@@ -669,10 +795,17 @@ fn sample_lists(queued: bool) -> Option<Arc<Lists>> {
                 content: Some("Call the dentist to move the appointment to Friday".to_owned()),
                 ..TaskFields::default()
             };
+            let due = TaskFields {
+                due: Some(DueChange::Text {
+                    text: "friday 5pm".to_owned(),
+                }),
+                ..TaskFields::default()
+            };
             for change in [
                 Change::QuickAdd("Buy milk tomorrow 8am #Home".to_owned()),
                 Change::QuickAdd("Renew the car insurance p2".to_owned()),
                 Change::Update(TaskId::new("demo-3"), rename),
+                Change::Update(TaskId::new("demo-0"), due),
             ] {
                 store
                     .enqueue(change, ago)
@@ -692,11 +825,87 @@ fn sample_lists(queued: bool) -> Option<Arc<Lists>> {
     }
 }
 
+/// The task `id` in the lists.
+fn find_task(lists: &Lists, id: &TaskId) -> Option<TaskRow> {
+    lists
+        .today
+        .overdue
+        .iter()
+        .chain(&lists.today.today)
+        .chain(lists.upcoming.iter().flat_map(|day| &day.tasks))
+        .find(|task| task.id == *id)
+        .cloned()
+}
+
+/// Failed changes of the demo's tasks: two tasks with one change each and a change behind, and a
+/// quick-add Todoist may have created.
+fn sample_failed(now: DateTime<Utc>) -> Vec<FailedChange> {
+    let change = |id, task: &str, title: &str, change, error| FailedChange {
+        id: OperationId::new(id),
+        task_id: TaskId::new(task),
+        task: Some(title.to_owned()),
+        change,
+        error,
+        maybe_applied: false,
+        failed_at: now,
+    };
+    let refused = |message: &str| Some(FailureReason::Refused(message.to_owned()));
+    vec![
+        change(
+            1,
+            "demo-1",
+            "Renew passport photos",
+            QueuedChange::Move {
+                project_id: ProjectId::new("archive-2025"),
+            },
+            refused("Project not found"),
+        ),
+        change(
+            2,
+            "demo-1",
+            "Renew passport photos",
+            QueuedChange::Update(TaskFields {
+                content: Some("Renew passport photos".to_owned()),
+                due: Some(DueChange::Date {
+                    date: NaiveDate::from_ymd_opt(2025, 12, 19).unwrap_or_default(),
+                }),
+                ..TaskFields::default()
+            }),
+            None,
+        ),
+        change(
+            3,
+            "demo-6",
+            "Buy oat milk",
+            QueuedChange::Close,
+            refused("Task not found"),
+        ),
+        FailedChange {
+            maybe_applied: true,
+            ..change(
+                4,
+                "local-1",
+                "Book the dentist friday 4pm #Personal",
+                QueuedChange::QuickAdd {
+                    text: "Book the dentist friday 4pm #Personal".to_owned(),
+                },
+                refused("unexpected answer: HTTP 502"),
+            )
+        },
+    ]
+}
+
 /// The panel in its states.
 fn panel_samples() -> Vec<PanelSample> {
     let timezone = chrono_tz::UTC;
     let full = sample_lists(false);
     let queued = sample_lists(true);
+    let with_failed = full.as_ref().map(|full| {
+        Arc::new(Lists {
+            failed: sample_failed(sample_now()),
+            ..(**full).clone()
+        })
+    });
     let all_clear = full.as_ref().map(|full| {
         Arc::new(Lists {
             today: TodayView::default(),
@@ -734,10 +943,15 @@ fn panel_samples() -> Vec<PanelSample> {
         name,
         lists,
         footer,
-        tab,
+        state: PanelState::new(tab),
         offline: false,
         completing: Vec::new(),
-        draft: String::new(),
+        keep_editor: None,
+        keep_failed: false,
+    };
+    let with_draft = |mut sample: PanelSample, draft: &str| {
+        sample.state.draft = draft.to_owned();
+        sample
     };
     vec![
         sample(
@@ -761,18 +975,38 @@ fn panel_samples() -> Vec<PanelSample> {
         PanelSample {
             offline: true,
             completing: vec![(TaskId::new("demo-4"), RowPhase::Struck)],
-            draft: "Pick up the parcel at 6pm".to_owned(),
-            ..sample(
-                "Offline: changes waiting, a task completing, a draft",
-                queued,
-                footer(
-                    Snapshot {
-                        offline: true,
-                        queued: 3,
-                        ..snapshot.clone()
-                    },
-                    None,
+            ..with_draft(
+                sample(
+                    "Offline: changes waiting, a due date to parse, a task completing, a draft",
+                    queued,
+                    footer(
+                        Snapshot {
+                            offline: true,
+                            queued: 4,
+                            ..snapshot.clone()
+                        },
+                        None,
+                    ),
+                    Tab::Today,
                 ),
+                "Pick up the parcel at 6pm",
+            )
+        },
+        PanelSample {
+            keep_editor: Some(TaskId::new("demo-3")),
+            ..sample(
+                "Editing a task, with failed changes",
+                with_failed.clone(),
+                footer(snapshot.clone(), None),
+                Tab::Today,
+            )
+        },
+        PanelSample {
+            keep_failed: true,
+            ..sample(
+                "Failed changes list",
+                with_failed,
+                footer(snapshot.clone(), None),
                 Tab::Today,
             )
         },
@@ -999,13 +1233,14 @@ fn tokens_section(ui: &mut Ui) {
     });
 
     section(ui, "Typography");
-    let types: [(&str, TypeToken); 7] = [
+    let types: [(&str, TypeToken); 8] = [
         ("type_window_title", theme::TYPE_WINDOW_TITLE),
         ("type_quick_add", theme::TYPE_QUICK_ADD),
         ("type_task", theme::TYPE_TASK),
         ("type_control", theme::TYPE_CONTROL),
         ("type_section", theme::TYPE_SECTION),
         ("type_meta", theme::TYPE_META),
+        ("type_meta_strong", theme::TYPE_META_STRONG),
         ("type_badge", theme::TYPE_BADGE),
     ];
     Grid::new("types")
@@ -1197,6 +1432,17 @@ fn tokens_section(ui: &mut Ui) {
         ("badge_height_l", theme::BADGE_HEIGHT_L),
         ("badge_padding_x", theme::BADGE_PADDING_X),
         ("badge_offset", theme::BADGE_OFFSET),
+        ("footer_button_height", theme::FOOTER_BUTTON_HEIGHT),
+        ("field_button_width", theme::FIELD_BUTTON_SIZE[0]),
+        ("field_button_height", theme::FIELD_BUTTON_SIZE[1]),
+        ("selected_border_width", theme::SELECTED_BORDER_WIDTH),
+        ("menu_checkbox_size", theme::MENU_CHECKBOX_SIZE),
+        ("menu_check_mark_size", theme::MENU_CHECK_MARK_SIZE),
+        ("menu_max_height", theme::MENU_MAX_HEIGHT),
+        ("description_min_lines", theme::DESCRIPTION_MIN_LINES as f32),
+        ("description_max_lines", theme::DESCRIPTION_MAX_LINES as f32),
+        ("picker_cell_width", theme::PICKER_CELL_WIDTH),
+        ("picker_weekday_height", theme::PICKER_WEEKDAY_HEIGHT),
         ("status_dot_size", theme::STATUS_DOT_SIZE),
         ("status_dot_offset", theme::STATUS_DOT_OFFSET),
         ("mark_ring_width", theme::MARK_RING_WIDTH),

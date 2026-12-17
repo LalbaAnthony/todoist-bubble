@@ -40,6 +40,69 @@ pub fn time(i18n: &I18n, time: NaiveTime) -> String {
     i18n.text_args(Msg::Time, &args)
 }
 
+/// "Wed 17 Dec 2025 11:00 AM": a date the date picker put in the editor's due date field.
+pub fn picked_date(i18n: &I18n, day: NaiveDate, at: Option<NaiveTime>) -> String {
+    let weekday = i18n.text_with(Msg::WeekdayShort, &[("day", weekday_key(day.weekday()))]);
+    let mut args = FluentArgs::new();
+    args.set("weekday", weekday);
+    args.set("day", day.day());
+    args.set("month", month(i18n, day));
+    // A string: Fluent would group the digits of a number.
+    args.set("year", day.year().to_string());
+    let date = i18n.text_args(Msg::DateFull, &args);
+    match at {
+        Some(at) => i18n.text_with(Msg::DateTime, &[("date", &date), ("time", &time(i18n, at))]),
+        None => date,
+    }
+}
+
+/// "December 2025": the month the date picker shows.
+pub fn month_year(i18n: &I18n, day: NaiveDate) -> String {
+    let mut args = FluentArgs::new();
+    args.set("month", month_key(day.month()));
+    args.set("year", day.year().to_string());
+    i18n.text_args(Msg::PickerMonth, &args)
+}
+
+/// "Mo": a weekday at the head of the date picker's columns.
+pub fn weekday_initials(i18n: &I18n, weekday: Weekday) -> String {
+    i18n.text_with(Msg::PickerWeekday, &[("day", weekday_key(weekday))])
+}
+
+/// A time typed in the date picker: `9:30`, `09:30`, `21h30`, `21h`, `9`, `9:30 AM`, `9am` or
+/// `12 p.m.`, whatever the UI language; `None` when it is not a time.
+pub fn parse_time(text: &str) -> Option<NaiveTime> {
+    let lowered = text.trim().to_lowercase().replace('.', "");
+    let (clock, period) = if let Some(rest) = lowered.strip_suffix("am") {
+        (rest.trim_end(), Some(false))
+    } else if let Some(rest) = lowered.strip_suffix("pm") {
+        (rest.trim_end(), Some(true))
+    } else {
+        (lowered.as_str(), None)
+    };
+    let (hour, minute) = match clock.split_once([':', 'h']) {
+        Some((hour, "")) => (hour, "0"),
+        Some((hour, minute)) => (hour, minute),
+        None => (clock, "0"),
+    };
+    let digits = |part: &str, max_len: usize| {
+        (!part.is_empty() && part.len() <= max_len && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse::<u32>().ok())
+            .flatten()
+    };
+    let hour = digits(hour, 2)?;
+    let minute = digits(minute, 2)?;
+    if minute > 59 {
+        return None;
+    }
+    let hour = match period {
+        None if hour <= 23 => hour,
+        Some(pm) if (1..=12).contains(&hour) => hour % 12 + if pm { 12 } else { 0 },
+        _ => return None,
+    };
+    NaiveTime::from_hms_opt(hour, minute, 0)
+}
+
 fn month(i18n: &I18n, day: NaiveDate) -> String {
     i18n.text_with(Msg::MonthShort, &[("month", month_key(day.month()))])
 }
@@ -125,6 +188,67 @@ mod tests {
                 .map(|date| weekday(&i18n, day(2025, 12, date)))
                 .collect();
             assert_eq!(weekdays.len(), 7, "{locale:?}: {weekdays:?}");
+        }
+    }
+
+    #[test]
+    fn a_picked_date_shows_its_year_and_time() {
+        let english = I18n::new(Locale::English);
+        assert_eq!(
+            picked_date(&english, day(2025, 12, 17), Some(at(11, 0))),
+            "Wed 17 Dec 2025 11:00 AM"
+        );
+        assert_eq!(
+            picked_date(&english, day(2025, 12, 17), None),
+            "Wed 17 Dec 2025"
+        );
+        let french = I18n::new(Locale::French);
+        assert_eq!(
+            picked_date(&french, day(2025, 12, 17), Some(at(11, 0))),
+            "mer. 17 déc. 2025 11:00"
+        );
+        assert_eq!(
+            picked_date(&french, day(2026, 1, 1), None),
+            "jeu. 1er janv. 2026"
+        );
+    }
+
+    #[test]
+    fn the_picker_names_its_month_and_weekdays() {
+        let english = I18n::new(Locale::English);
+        assert_eq!(month_year(&english, day(2025, 12, 1)), "December 2025");
+        assert_eq!(weekday_initials(&english, Weekday::Mon), "Mo");
+        let french = I18n::new(Locale::French);
+        assert_eq!(month_year(&french, day(2025, 12, 1)), "décembre 2025");
+        assert_eq!(weekday_initials(&french, Weekday::Sun), "di");
+    }
+
+    #[test]
+    fn times_are_read_in_both_formats() {
+        for (text, expected) in [
+            ("9:30", Some(at(9, 30))),
+            ("09:30", Some(at(9, 30))),
+            (" 21:05 ", Some(at(21, 5))),
+            ("21h30", Some(at(21, 30))),
+            ("21h", Some(at(21, 0))),
+            ("9", Some(at(9, 0))),
+            ("0:00", Some(at(0, 0))),
+            ("9:30 AM", Some(at(9, 30))),
+            ("9:30pm", Some(at(21, 30))),
+            ("9am", Some(at(9, 0))),
+            ("12 p.m.", Some(at(12, 0))),
+            ("12am", Some(at(0, 0))),
+            ("25:99", None),
+            ("24:00", None),
+            ("9:60", None),
+            ("13pm", None),
+            ("0am", None),
+            ("9:3x", None),
+            ("", None),
+            ("noon", None),
+            ("123", None),
+        ] {
+            assert_eq!(parse_time(text), expected, "{text:?}");
         }
     }
 

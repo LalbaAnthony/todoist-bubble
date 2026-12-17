@@ -51,6 +51,21 @@ pub fn badge_text(count: u32) -> Option<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusMark {
     Offline,
+    /// Changes failed: it wins over offline (lot 7b decision).
+    Failed,
+}
+
+impl StatusMark {
+    /// The dot for the engine's state: failed changes first, then offline.
+    pub fn of(failed: u32, offline: bool) -> Option<Self> {
+        if failed > 0 {
+            Some(Self::Failed)
+        } else if offline {
+            Some(Self::Offline)
+        } else {
+            None
+        }
+    }
 }
 
 /// What one bubble frame shows.
@@ -93,6 +108,7 @@ pub fn paint(painter: &Painter, center: Pos2, look: &BubbleLook, tokens: &Tokens
     if let Some(status) = look.status {
         let color = match status {
             StatusMark::Offline => tokens.color.status_offline,
+            StatusMark::Failed => tokens.color.status_failed,
         };
         paint_status_dot(painter, disc, color, tokens);
     }
@@ -163,5 +179,13 @@ mod tests {
         assert_eq!(disc_diameter(BubbleSize::S), 40.0);
         assert_eq!(disc_diameter(BubbleSize::M), 52.0);
         assert_eq!(disc_diameter(BubbleSize::L), 64.0);
+    }
+
+    #[test]
+    fn failed_changes_win_over_offline() {
+        assert_eq!(StatusMark::of(0, false), None);
+        assert_eq!(StatusMark::of(0, true), Some(StatusMark::Offline));
+        assert_eq!(StatusMark::of(2, true), Some(StatusMark::Failed));
+        assert_eq!(StatusMark::of(1, false), Some(StatusMark::Failed));
     }
 }

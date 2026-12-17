@@ -8,9 +8,9 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    Align2, AsIdSalt, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Frame, Galley, IdSalt,
-    Label, Margin, OpenUrl, Painter, Popup, Pos2, Rect, Response, Role, Sense, Shape, Stroke,
-    StrokeKind, TextEdit, Ui, Vec2, Widget, WidgetInfo, epaint::RectShape,
+    self, Align2, AsIdSalt, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Frame, Galley,
+    IdSalt, Label, Margin, OpenUrl, Painter, Popup, Pos2, Rect, Response, Role, Sense, Shape,
+    Stroke, StrokeKind, TextEdit, Ui, Vec2, Widget, WidgetInfo, epaint::RectShape,
 };
 
 use crate::fonts;
@@ -25,9 +25,9 @@ use crate::theme::{
 /// The Phosphor icons of docs/design.md, Icons.
 pub mod icon {
     pub use egui_phosphor::regular::{
-        ARROW_ELBOW_DOWN_RIGHT, ARROWS_CLOCKWISE, CALENDAR_BLANK, CARET_DOWN, CARET_LEFT, CARET_UP,
-        CHECK, CLOCK, CLOUD_CHECK, CLOUD_SLASH, FLAG, HASH, PLUS, REPEAT, SLIDERS_HORIZONTAL, TAG,
-        WARNING, X,
+        ARROW_ELBOW_DOWN_RIGHT, ARROWS_CLOCKWISE, CALENDAR_BLANK, CARET_DOWN, CARET_LEFT,
+        CARET_RIGHT, CARET_UP, CHECK, CLOCK, CLOUD_CHECK, CLOUD_SLASH, FLAG, HASH, PLUS, REPEAT,
+        SLIDERS_HORIZONTAL, TAG, WARNING, X,
     };
 }
 
@@ -77,6 +77,12 @@ pub fn icon_font(size: f32) -> FontId {
 
 pub fn paint_icon(painter: &Painter, center: Pos2, icon: &str, size: f32, color: Color32) {
     painter.text(center, Align2::CENTER_CENTER, icon, icon_font(size), color);
+}
+
+/// An icon in Phosphor's fill weight, such as the flag of a p1 to p3 priority.
+pub fn paint_icon_fill(painter: &Painter, center: Pos2, icon: &str, size: f32, color: Color32) {
+    let font = FontId::new(size, FontFamily::Name(fonts::ICONS_FILL.into()));
+    painter.text(center, Align2::CENTER_CENTER, icon, font, color);
 }
 
 /// The 2 px `accent` ring of a control with the keyboard focus, outside `rect`.
@@ -130,6 +136,8 @@ pub struct Button {
     label: String,
     kind: ButtonKind,
     size: ButtonSize,
+    /// A secondary button on a `surface_sunken` area, such as the editor: `surface` fill.
+    on_sunken: bool,
 }
 
 impl Button {
@@ -138,6 +146,7 @@ impl Button {
             label: label.into(),
             kind: ButtonKind::Primary,
             size: ButtonSize::Regular,
+            on_sunken: false,
         }
     }
 
@@ -150,6 +159,12 @@ impl Button {
 
     pub fn compact(mut self) -> Self {
         self.size = ButtonSize::Compact;
+        self
+    }
+
+    /// On a `surface_sunken` area, a secondary button rests on `surface`.
+    pub fn on_sunken(mut self) -> Self {
+        self.on_sunken = true;
         self
     }
 
@@ -191,6 +206,8 @@ impl Button {
                     color.border_control
                 } else if state.hovered {
                     color.hairline
+                } else if self.on_sunken {
+                    color.surface
                 } else {
                     color.surface_sunken
                 };
@@ -647,29 +664,43 @@ fn menu_ui<T: Copy + PartialEq>(
     options: &[(T, String)],
     selected: &T,
 ) -> Option<T> {
+    let mut chosen = None;
+    menu_frame(ui, tokens, width, |ui| {
+        for (value, label) in options {
+            let (row, response) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), MENU_ITEM_HEIGHT),
+                Sense::click(),
+            );
+            let is_selected = value == selected;
+            response.widget_info(|| {
+                WidgetInfo::selected(Role::MenuItem, ui.is_enabled(), is_selected, label)
+            });
+            paint_menu_item(ui, row, label, 0.0, is_selected, State::of(&response));
+            if response.clicked() {
+                chosen = Some(*value);
+            }
+        }
+    });
+    chosen
+}
+
+/// A menu or a picker drawn by the app, `width` wide: `surface_raised` with `radius_menu`, its two
+/// shadows and a `hairline` border, its content inset by `MENU_INSET`.
+pub fn menu_frame<R>(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    width: f32,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
     let painter = ui.painter().clone();
     let shadows = [painter.add(Shape::Noop), painter.add(Shape::Noop)];
     let background = painter.add(Shape::Noop);
-    let mut chosen = None;
     let inner = Frame::NONE
         .inner_margin(Margin::same(MENU_INSET as i8))
         .show(ui, |ui| {
             ui.set_width(width - 2.0 * MENU_INSET);
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            for (value, label) in options {
-                let (row, response) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), MENU_ITEM_HEIGHT),
-                    Sense::click(),
-                );
-                let is_selected = value == selected;
-                response.widget_info(|| {
-                    WidgetInfo::selected(Role::MenuItem, ui.is_enabled(), is_selected, label)
-                });
-                paint_menu_item(ui, row, label, is_selected, State::of(&response));
-                if response.clicked() {
-                    chosen = Some(*value);
-                }
-            }
+            add_contents(ui)
         });
     let frame = inner.response.rect;
     let corner = CornerRadius::same(RADIUS_MENU);
@@ -686,10 +717,11 @@ fn menu_ui<T: Copy + PartialEq>(
             StrokeKind::Inside,
         ),
     );
-    chosen
+    inner.inner
 }
 
-pub fn paint_menu_item(ui: &Ui, row: Rect, label: &str, selected: bool, state: State) {
+/// A menu row; `indent` shifts its label, such as a subproject's.
+pub fn paint_menu_item(ui: &Ui, row: Rect, label: &str, indent: f32, selected: bool, state: State) {
     let tokens = Tokens::of(ui);
     let color = &tokens.color;
     let painter = ui.painter();
@@ -697,8 +729,20 @@ pub fn paint_menu_item(ui: &Ui, row: Rect, label: &str, selected: bool, state: S
         painter.rect_filled(row, CornerRadius::same(RADIUS_INNER), color.surface_sunken);
     }
     let padding = FIELD_PADDING_X - MENU_INSET;
-    let galley = layout(ui, label, TYPE_CONTROL.font_id(), color.text);
-    let pos = Pos2::new(row.left() + padding, row.center().y - galley.size().y / 2.0);
+    let check_room = if selected { ICON_SIZE + padding } else { 0.0 };
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        label.to_owned(),
+        TYPE_CONTROL.font_id(),
+        color.text,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(
+        (row.width() - 2.0 * padding - indent - check_room).max(0.0),
+    );
+    let galley = painter.layout_job(job);
+    let pos = Pos2::new(
+        row.left() + padding + indent,
+        row.center().y - galley.size().y / 2.0,
+    );
     painter.galley(pos, galley, color.text);
     if selected {
         paint_icon(

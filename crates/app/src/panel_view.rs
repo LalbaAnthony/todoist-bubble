@@ -1,36 +1,40 @@
 //! The panel's content (docs/specs.md, sections 4.3 and 4.5 to 4.12; docs/design.md,
-//! Components): the quick-add input, the tabs, the lists with the Pending section and the
-//! checkboxes, and the footer, drawn in the visible frame of the panel window. The row editor, the
-//! row hover, the failed changes entry and the settings button come with their lots.
+//! Components): the quick-add input, the tabs, the lists with the Pending section, the checkboxes
+//! and the row editor, the failed changes list, and the footer, drawn in the visible frame of the
+//! panel window. The settings button comes with its lot.
 
 use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bubble_core::{Auth, Lists, PendingTask, Snapshot, TaskRow};
+use bubble_core::{Auth, Lists, OperationId, PendingTask, Snapshot, TaskRow};
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use chrono_tz::Tz;
 use eframe::egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Galley, Key, Layout, Painter,
-    Pos2, Rect, Response, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, TextFormat,
-    Ui, UiBuilder, Vec2, WidgetInfo, text::LayoutJob, text::TextWrapping,
+    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Galley, Id, Key, Layout,
+    Painter, Popup, Pos2, Rect, Response, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind,
+    TextEdit, TextFormat, Ui, UiBuilder, Vec2, WidgetInfo, text::LayoutJob, text::TextWrapping,
 };
 use fluent_bundle::FluentArgs;
 use todoist_api::{Priority, TaskId};
+use tracing::{debug, info};
 
 use crate::completion::RowPhase;
+use crate::editor::{Edit, Editor};
+use crate::editor_view::{self, EditorAction, EditorContext};
+use crate::failed_view::{self, FailedAction};
 use crate::format;
 use crate::i18n::{I18n, Msg};
 use crate::theme::{
     BORDER_WIDTH, CHECK_MARK_SIZE, CHECK_MARK_WIDTH, CHECKBOX_DASH, CHECKBOX_DASH_GAP,
     CHECKBOX_RING_WIDTH, CHECKBOX_SIZE, EMPTY_STATE_PADDING_Y, FIELD_PADDING_X, FOCUS_RING_WIDTH,
-    FOOTER_HEIGHT, ICON_SIZE, ICON_SIZE_FOOTER, ICON_SIZE_META, ICON_SIZE_META_SMALL,
-    QUICK_ADD_HEIGHT, RADIUS_CONTROL, RADIUS_ROUND, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5,
-    SPACE_6, SPACE_7, SPACE_9, TAB_BAR_HEIGHT, TAB_UNDERLINE, TYPE_CONTROL, TYPE_META,
-    TYPE_QUICK_ADD, TYPE_SECTION, TYPE_TASK, Tokens,
+    FOOTER_BUTTON_HEIGHT, FOOTER_HEIGHT, ICON_SIZE, ICON_SIZE_FOOTER, ICON_SIZE_META,
+    ICON_SIZE_META_SMALL, QUICK_ADD_HEIGHT, RADIUS_CONTROL, RADIUS_ROUND, SPACE_1, SPACE_2,
+    SPACE_3, SPACE_4, SPACE_5, SPACE_6, SPACE_7, SPACE_9, TAB_BAR_HEIGHT, TAB_UNDERLINE,
+    TYPE_CONTROL, TYPE_META, TYPE_META_STRONG, TYPE_QUICK_ADD, TYPE_SECTION, TYPE_TASK, Tokens,
 };
 use crate::ui_state::Tab;
-use crate::widgets::{self, Button, icon};
+use crate::widgets::{self, Button, State, icon};
 
 /// A sync shorter than this does not show in the footer.
 pub const SYNCING_SHOWN_AFTER: Duration = Duration::from_secs(1);
@@ -150,6 +154,8 @@ pub struct RowView {
     pub project: Option<String>,
     /// When the oldest change of the task waiting for Todoist was made.
     pub pending_since: Option<DateTime<Utc>>,
+    /// A natural-language due date Todoist has not parsed yet.
+    pub pending_due: Option<String>,
 }
 
 impl RowView {
@@ -195,6 +201,7 @@ impl RowView {
             parent: task.parent_content.clone(),
             project: task.project_name.clone(),
             pending_since: task.pending_since,
+            pending_due: task.pending_due.clone(),
         }
     }
 }
@@ -303,6 +310,17 @@ impl PanelData {
         }
     }
 
+    /// The task `id` and the tab it is in.
+    pub fn find(&self, id: &TaskId) -> Option<(Tab, &TaskRow)> {
+        let today = &self.lists.today;
+        let in_today = today.overdue.iter().chain(&today.today);
+        let in_upcoming = self.lists.upcoming.iter().flat_map(|day| &day.tasks);
+        in_today
+            .map(|task| (Tab::Today, task))
+            .chain(in_upcoming.map(|task| (Tab::Upcoming, task)))
+            .find(|(_, task)| task.id == *id)
+    }
+
     /// The quick-adds of the Pending section at `now`: those that have waited long enough.
     pub fn pending(&self, now: DateTime<Utc>) -> impl Iterator<Item = &PendingTask> {
         self.lists
@@ -409,6 +427,163 @@ pub struct PanelOutput {
     pub added: Option<String>,
     /// The tasks whose checkbox the user clicked.
     pub completed: Vec<TaskId>,
+    /// What the editor saved, when it changed something.
+    pub edits: Vec<Edit>,
+    /// The failed change whose Retry was clicked.
+    pub retry: Option<OperationId>,
+    /// The failed change whose Discard was clicked.
+    pub discard: Option<OperationId>,
+    /// `Esc` closed a list, the editor or the failed changes list: the panel stays open.
+    pub escape_handled: bool,
+}
+
+/// What the panel keeps from frame to frame and between openings, its data aside.
+#[derive(Debug)]
+pub struct PanelState {
+    pub tab: Tab,
+    /// The quick-add text not entered yet.
+    pub draft: String,
+    pub editor: Option<Editor>,
+    /// The failed changes list is shown in place of the tabs.
+    pub failed_open: bool,
+    /// A press outside the editor saved it: the rows take no click until the button is up, so that
+    /// a click on another row only saves (lot 7b decision).
+    rows_blocked: bool,
+}
+
+impl PanelState {
+    pub fn new(tab: Tab) -> Self {
+        Self {
+            tab,
+            draft: String::new(),
+            editor: None,
+            failed_open: false,
+            rows_blocked: false,
+        }
+    }
+
+    /// Closes the editor; when `save`, returns what it changed, if anything. A blank title
+    /// cannot be saved: the editor is cancelled then (lot 7b decision).
+    pub fn close_editor(&mut self, save: bool, reason: &str) -> Option<Edit> {
+        let editor = self.editor.take()?;
+        if !save {
+            debug!("editor of task {} cancelled: {reason}", editor.task);
+            return None;
+        }
+        if !editor.can_save() {
+            info!(
+                "editor of task {} cancelled, its title blank: {reason}",
+                editor.task
+            );
+            return None;
+        }
+        let edit = editor.edit();
+        if edit.is_empty() {
+            debug!("editor of task {} closed unchanged: {reason}", edit.task);
+            return None;
+        }
+        info!(
+            "task {} edited, {}: {reason}",
+            edit.task,
+            changed_fields(&edit).join(", ")
+        );
+        Some(edit)
+    }
+
+    /// Before the panel is drawn: `Esc`, a press outside the editor, the editor's task moving or
+    /// leaving the lists, and an emptied failed changes list.
+    fn before_drawing(
+        &mut self,
+        ui: &Ui,
+        data: Option<&PanelData>,
+        popup_open: bool,
+        output: &mut PanelOutput,
+    ) {
+        let (escape, pressed, released, down, press_origin) = ui.input(|input| {
+            (
+                input.key_pressed(Key::Escape),
+                input.pointer.any_pressed(),
+                input.pointer.any_released(),
+                input.pointer.any_down(),
+                input.pointer.press_origin(),
+            )
+        });
+        if !down && !released {
+            self.rows_blocked = false;
+        }
+        if escape {
+            // An open list or picker closes by itself on `Esc`.
+            if popup_open {
+                output.escape_handled = true;
+            } else if self.editor.is_some() {
+                self.close_editor(false, "Esc");
+                output.escape_handled = true;
+            } else if self.failed_open {
+                self.failed_open = false;
+                output.escape_handled = true;
+            }
+        }
+        // A press outside an open list only closes the list.
+        let outside = self
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.rect)
+            .zip(press_origin)
+            .is_some_and(|(rect, origin)| !rect.contains(origin));
+        if pressed && !popup_open && outside {
+            output
+                .edits
+                .extend(self.close_editor(true, "click outside"));
+            self.rows_blocked = true;
+        }
+        if let (Some(editor), Some(data)) = (&self.editor, data) {
+            match data.find(&editor.task) {
+                None => {
+                    info!(
+                        "task {} left the lists: its editor closed, its input dropped",
+                        editor.task
+                    );
+                    self.editor = None;
+                }
+                Some((tab, _)) if tab != self.tab => {
+                    debug!(
+                        "task {} moved to the {tab:?} tab with its editor",
+                        editor.task
+                    );
+                    self.tab = tab;
+                    output.tab_changed = true;
+                }
+                Some(_) => {}
+            }
+        }
+        if self.failed_open && data.is_none_or(|data| data.lists.failed.is_empty()) {
+            self.failed_open = false;
+        }
+    }
+
+    fn open_editor(&mut self, data: &PanelData, id: &TaskId, output: &mut PanelOutput) {
+        output.edits.extend(self.close_editor(true, "another task"));
+        if let Some((_, task)) = data.find(id) {
+            debug!("editor opened on task {id}");
+            self.editor = Some(Editor::open(task));
+        }
+    }
+}
+
+/// The names of the fields an edit changes, for the log: never their values.
+fn changed_fields(edit: &Edit) -> Vec<&'static str> {
+    let fields = &edit.fields;
+    [
+        (fields.content.is_some(), "title"),
+        (fields.description.is_some(), "description"),
+        (fields.due.is_some(), "due date"),
+        (fields.priority.is_some(), "priority"),
+        (fields.labels.is_some(), "labels"),
+        (edit.project.is_some(), "project"),
+    ]
+    .into_iter()
+    .filter_map(|(changed, name)| changed.then_some(name))
+    .collect()
 }
 
 /// Draws the content inside `visible`, the panel's frame, already painted.
@@ -416,11 +591,12 @@ pub fn show(
     ui: &mut Ui,
     visible: Rect,
     input: &PanelInput<'_>,
-    tab: &mut Tab,
-    draft: &mut String,
+    state: &mut PanelState,
 ) -> PanelOutput {
     let i18n = input.i18n;
     let mut output = PanelOutput::default();
+    let popup_open = Popup::is_any_open(ui.ctx());
+    state.before_drawing(ui, input.data, popup_open, &mut output);
     let quick_add = Rect::from_min_size(
         visible.min,
         Vec2::new(visible.width(), QUICK_ADD_BLOCK_HEIGHT),
@@ -438,20 +614,39 @@ pub fn show(
         Pos2::new(visible.right(), footer_rect.top()),
     );
 
+    let failed = input.data.map_or(0, |data| data.lists.failed.len());
+    let entry = (!state.failed_open && failed > 0).then_some(failed);
+    if footer_ui(ui, footer_rect, input.footer, entry, i18n) {
+        state.failed_open = true;
+    }
+    if state.failed_open
+        && let Some(data) = input.data
+    {
+        let area = Rect::from_min_max(visible.min, Pos2::new(visible.right(), footer_rect.top()));
+        match failed_view::failed_ui(ui, area, &data.lists.failed, &data.lists.projects, i18n) {
+            Some(FailedAction::Back) => state.failed_open = false,
+            Some(FailedAction::Retry(id)) => output.retry = Some(id),
+            Some(FailedAction::Discard(id)) => output.discard = Some(id),
+            None => {}
+        }
+        return output;
+    }
+
     output.added = quick_add_ui(
         ui,
         quick_add,
-        draft,
+        &mut state.draft,
         input.quick_add_hint,
         &i18n.text(Msg::QuickAddLabel),
         input.focus_quick_add,
     );
-    if tab_bar(ui, tabs, input.data, tab, i18n) {
+    if tab_bar(ui, tabs, input.data, &mut state.tab, i18n) {
         output.tab_changed = true;
     }
-    paint_footer(ui, footer_rect, input.footer, i18n);
 
-    let shown = *tab;
+    let shown = state.tab;
+    let mut editor_action = None;
+    let mut open = None;
     ui.scope_builder(
         UiBuilder::new()
             .max_rect(list)
@@ -468,22 +663,54 @@ pub fn show(
                 let Some(data) = input.data else {
                     return;
                 };
+                let blocked = state.rows_blocked;
                 if shown == Tab::Today {
-                    pending_section_ui(ui, data, input, &mut output.completed);
+                    pending_section_ui(ui, data, input, blocked, &mut output.completed);
                 }
                 for block in data.blocks(shown) {
-                    match block_ui(ui, block, input) {
+                    if let Block::Row(row) = block
+                        && let Some(editor) =
+                            state.editor.as_mut().filter(|editor| editor.task == row.id)
+                    {
+                        let context = EditorContext {
+                            i18n,
+                            projects: &data.lists.projects,
+                            labels: &data.lists.labels,
+                            today: data.lists.day,
+                            start_day: data.lists.start_day,
+                            project_name: row.project.as_deref(),
+                            bounds: visible,
+                        };
+                        let first_frame = editor.rect.is_none();
+                        editor_action = editor_view::editor_ui(ui, editor, &context);
+                        if first_frame && let Some(rect) = editor.rect {
+                            ui.scroll_to_rect(rect, None);
+                        }
+                        continue;
+                    }
+                    match block_ui(ui, block, input, blocked) {
                         Some(BlockAction::OpenUpcoming) => {
-                            *tab = Tab::Upcoming;
+                            state.tab = Tab::Upcoming;
                             output.tab_changed = true;
                         }
                         Some(BlockAction::Complete(id)) => output.completed.push(id),
+                        Some(BlockAction::Edit(id)) => open = Some(id),
                         None => {}
                     }
                 }
             });
         },
     );
+    match editor_action {
+        Some(EditorAction::Save) => output.edits.extend(state.close_editor(true, "Save")),
+        Some(EditorAction::Cancel) => {
+            state.close_editor(false, "Cancel");
+        }
+        None => {}
+    }
+    if let (Some(id), Some(data)) = (open, input.data) {
+        state.open_editor(data, &id, &mut output);
+    }
     output
 }
 
@@ -573,6 +800,7 @@ fn pending_section_ui(
     ui: &mut Ui,
     data: &PanelData,
     input: &PanelInput<'_>,
+    blocked: bool,
     completed: &mut Vec<TaskId>,
 ) {
     let i18n = input.i18n;
@@ -598,8 +826,9 @@ fn pending_section_ui(
             muted_title: true,
             priority: Priority::P4,
             dashed: true,
+            editable: false,
         };
-        let clicked = task_row_ui(ui, &look, phase, i18n, |painter, rect, tokens| {
+        let clicked = task_row_ui(ui, &look, phase, i18n, blocked, |painter, rect, tokens| {
             let muted = tokens.color.text_muted;
             MetaItem {
                 glyph: icon::ARROWS_CLOCKWISE,
@@ -610,7 +839,7 @@ fn pending_section_ui(
             }
             .paint(painter, rect.left(), rect.center().y);
         });
-        if clicked {
+        if clicked == RowClick::Complete {
             completed.push(task.id.clone());
         }
     }
@@ -691,7 +920,76 @@ fn tab_bar(ui: &mut Ui, rect: Rect, data: Option<&PanelData>, tab: &mut Tab, i18
     changed
 }
 
-fn paint_footer(ui: &Ui, rect: Rect, status: &FooterStatus, i18n: &I18n) {
+/// The footer: the sync status, and the failed changes entry when `failed` is given; returns
+/// whether the entry was clicked.
+fn footer_ui(
+    ui: &mut Ui,
+    rect: Rect,
+    status: &FooterStatus,
+    failed: Option<usize>,
+    i18n: &I18n,
+) -> bool {
+    let entry = failed.map(|count| failed_entry_ui(ui, rect, count, i18n));
+    let room_right = entry
+        .as_ref()
+        .map_or(rect.right() - SPACE_7, |(response, _)| {
+            response.rect.left() - SPACE_4
+        });
+    paint_footer_status(ui, rect, status, room_right, i18n);
+    entry.is_some_and(|(response, _)| response.clicked())
+}
+
+/// The "N failed changes" entry at the footer's right end; returns it with its label.
+fn failed_entry_ui(ui: &mut Ui, footer: Rect, count: usize, i18n: &I18n) -> (Response, String) {
+    let tokens = Tokens::of(ui);
+    let color = tokens.color.date_tomorrow;
+    let mut args = FluentArgs::new();
+    args.set("count", count);
+    let label = i18n.text_args(Msg::FooterFailed, &args);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.clone(), TYPE_META_STRONG.font_id(), color);
+    let width = SPACE_4 + ICON_SIZE_FOOTER + SPACE_2 + galley.size().x + SPACE_4;
+    let rect = Rect::from_min_size(
+        Pos2::new(
+            footer.right() - SPACE_3 - width,
+            footer.center().y - FOOTER_BUTTON_HEIGHT / 2.0,
+        ),
+        Vec2::new(width, FOOTER_BUTTON_HEIGHT),
+    );
+    let response = ui.interact(rect, Id::unique("footer-failed"), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &label));
+    let state = State::of(&response);
+    let painter = ui.painter();
+    if state.hovered {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(RADIUS_CONTROL),
+            tokens.color.surface_sunken,
+        );
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let icon_center = Pos2::new(
+        rect.left() + SPACE_4 + ICON_SIZE_FOOTER / 2.0,
+        rect.center().y,
+    );
+    widgets::paint_icon(painter, icon_center, icon::WARNING, ICON_SIZE_FOOTER, color);
+    painter.galley(
+        Pos2::new(
+            icon_center.x + ICON_SIZE_FOOTER / 2.0 + SPACE_2,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
+    );
+    if state.focused {
+        widgets::paint_focus_ring(painter, rect, RADIUS_CONTROL, tokens);
+    }
+    (response, label)
+}
+
+/// The sync status on the footer's left, cut at `right`.
+fn paint_footer_status(ui: &Ui, rect: Rect, status: &FooterStatus, right: f32, i18n: &I18n) {
     let tokens = Tokens::of(ui);
     let color = &tokens.color;
     let painter = ui.painter();
@@ -744,11 +1042,15 @@ fn paint_footer(ui: &Ui, rect: Rect, status: &FooterStatus, i18n: &I18n) {
         rect.center().y,
     );
     widgets::paint_icon(painter, icon_center, glyph, ICON_SIZE_FOOTER, icon_color);
-    let galley = painter.layout_no_wrap(text, TYPE_META.font_id(), color.text_muted);
-    let pos = Pos2::new(
-        icon_center.x + ICON_SIZE_FOOTER / 2.0 + SPACE_3,
-        rect.center().y - galley.size().y / 2.0,
+    let left = icon_center.x + ICON_SIZE_FOOTER / 2.0 + SPACE_3;
+    let galley = truncated(
+        painter,
+        &text,
+        TYPE_META.font_id(),
+        color.text_muted,
+        right - left,
     );
+    let pos = Pos2::new(left, rect.center().y - galley.size().y / 2.0);
     painter.galley(pos, galley, color.text_muted);
 }
 
@@ -756,9 +1058,16 @@ fn paint_footer(ui: &Ui, rect: Rect, status: &FooterStatus, i18n: &I18n) {
 enum BlockAction {
     OpenUpcoming,
     Complete(TaskId),
+    Edit(TaskId),
 }
 
-fn block_ui(ui: &mut Ui, block: &Block, input: &PanelInput<'_>) -> Option<BlockAction> {
+/// `blocked`: the rows take no click.
+fn block_ui(
+    ui: &mut Ui,
+    block: &Block,
+    input: &PanelInput<'_>,
+    blocked: bool,
+) -> Option<BlockAction> {
     let i18n = input.i18n;
     match block {
         Block::Header { name, date } => {
@@ -782,22 +1091,33 @@ fn block_ui(ui: &mut Ui, block: &Block, input: &PanelInput<'_>) -> Option<BlockA
         Block::AllClear => all_clear_ui(ui, i18n).then_some(BlockAction::OpenUpcoming),
         Block::Row(row) => {
             let phase = phase_of(input.completing, &row.id);
-            let waiting = (phase.is_none()
+            let waited = phase.is_none()
                 && row
                     .pending_since
-                    .is_some_and(|since| shows_as_waiting(since, input.now)))
-            .then(|| i18n.text(Msg::RowWaiting));
+                    .is_some_and(|since| shows_as_waiting(since, input.now));
+            // A due date waiting for Todoist shows in place of the date, without the
+            // pending-sync mark (lot 7b decision).
+            let pending_due = row.pending_due.as_deref().filter(|_| waited);
+            let waiting = (waited && pending_due.is_none()).then(|| i18n.text(Msg::RowWaiting));
             let look = RowLook {
                 id: &row.id,
                 title: &row.title,
                 muted_title: false,
                 priority: row.priority,
                 dashed: false,
+                editable: true,
             };
-            task_row_ui(ui, &look, phase, i18n, |painter, rect, tokens| {
-                paint_meta(painter, rect, row, waiting.as_deref(), tokens);
-            })
-            .then(|| BlockAction::Complete(row.id.clone()))
+            let meta = MetaMarks {
+                waiting: waiting.as_deref(),
+                pending_due,
+            };
+            match task_row_ui(ui, &look, phase, i18n, blocked, |painter, rect, tokens| {
+                paint_meta(painter, rect, row, &meta, tokens);
+            }) {
+                RowClick::None => None,
+                RowClick::Complete => Some(BlockAction::Complete(row.id.clone())),
+                RowClick::Edit => Some(BlockAction::Edit(row.id.clone())),
+            }
         }
     }
 }
@@ -885,27 +1205,47 @@ struct RowLook<'a> {
     priority: Priority,
     /// The ring of a task Todoist has not parsed yet.
     dashed: bool,
+    /// A click on the row opens its editor; a pending quick-add's row has none.
+    editable: bool,
 }
 
-/// Draws a row, its meta line drawn by `meta` in the given rect; returns whether its checkbox
-/// was clicked. A completing row is struck through and takes no click.
+/// What a click on a row asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowClick {
+    None,
+    Complete,
+    Edit,
+}
+
+/// Draws a row, its meta line drawn by `meta` in the given rect; returns what a click on it asked
+/// for. A completing row is struck through and takes no click; nor does any row while `blocked`.
 fn task_row_ui(
     ui: &mut Ui,
     look: &RowLook<'_>,
     phase: Option<RowPhase>,
     i18n: &I18n,
+    blocked: bool,
     meta: impl FnOnce(&Painter, Rect, &Tokens),
-) -> bool {
+) -> RowClick {
     let share = match phase {
-        Some(RowPhase::Gone) => return false,
+        Some(RowPhase::Gone) => return RowClick::None,
         Some(RowPhase::Collapsing(share)) => share,
         Some(RowPhase::Struck) | None => 1.0,
     };
     let full = row_height();
-    let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), full * share),
-        Sense::hover(),
-    );
+    let completing = phase.is_some();
+    let editable = look.editable && !completing;
+    let sense = if editable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, row_response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), full * share), sense);
+    if editable {
+        let label = i18n.text_with(Msg::RowEdit, &[("title", look.title)]);
+        row_response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &label));
+    }
     let inner = Rect::from_min_size(
         rect.min + Vec2::new(SPACE_7, SPACE_4),
         Vec2::new(
@@ -917,7 +1257,6 @@ fn task_row_ui(
         inner.left() + CHECKBOX_SIZE / 2.0,
         inner.top() + TYPE_TASK.line_height / 2.0,
     );
-    let completing = phase.is_some();
     let response: Option<Response> = (!completing).then(|| {
         let target = Rect::from_center_size(center, Vec2::splat(CHECKBOX_SIZE + 2.0 * SPACE_2));
         let response = ui.interact(
@@ -930,9 +1269,17 @@ fn task_row_ui(
             .widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), false, &label));
         response
     });
-    let clicked = response.as_ref().is_some_and(Response::clicked);
+    let click = if blocked {
+        RowClick::None
+    } else if response.as_ref().is_some_and(Response::clicked) {
+        RowClick::Complete
+    } else if editable && row_response.clicked() {
+        RowClick::Edit
+    } else {
+        RowClick::None
+    };
     if !ui.is_rect_visible(rect) {
-        return clicked;
+        return click;
     }
     let hovered = response.as_ref().is_some_and(Response::hovered);
     if hovered {
@@ -941,6 +1288,18 @@ fn task_row_ui(
     let tokens = Tokens::of(ui);
     let color = &tokens.color;
     let painter = ui.painter_at(rect);
+    // The row's hover keeps the arrow: only the checkbox takes the hand (lot 7b decision).
+    if editable && (row_response.contains_pointer() || row_response.has_focus()) {
+        painter.rect_filled(rect, CornerRadius::ZERO, color.surface_sunken);
+    }
+    if editable && row_response.has_focus() {
+        widgets::paint_focus_ring(
+            &painter,
+            rect.shrink(FOCUS_RING_WIDTH),
+            RADIUS_CONTROL,
+            tokens,
+        );
+    }
     let check = if completing {
         Check::Done
     } else if hovered {
@@ -989,7 +1348,7 @@ fn task_row_ui(
         rect.bottom() - BORDER_WIDTH / 2.0,
         Stroke::new(BORDER_WIDTH, color.hairline),
     );
-    clicked
+    click
 }
 
 /// The title on one line, cut with an ellipsis, struck through while the task completes.
@@ -1125,12 +1484,20 @@ impl MetaItem {
     }
 }
 
-/// The row's meta line; `waiting` is the pending-sync mark's text, after the date.
+/// What a row's meta line shows while a change of its task waits for Todoist.
+struct MetaMarks<'a> {
+    /// The pending-sync mark's text, after the date.
+    waiting: Option<&'a str>,
+    /// A due date Todoist has not parsed yet: it shows in place of the date.
+    pending_due: Option<&'a str>,
+}
+
+/// The row's meta line.
 fn paint_meta(
     painter: &Painter,
     rect: Rect,
     row: &RowView,
-    waiting: Option<&str>,
+    marks: &MetaMarks<'_>,
     tokens: &Tokens,
 ) {
     let muted = tokens.color.text_muted;
@@ -1147,25 +1514,35 @@ fn paint_meta(
 
     let date_color = row.date.as_ref().map(|date| date.tone.color(tokens));
     let mut fixed = Vec::new();
-    if let (Some(date), Some(color)) = (&row.date, date_color) {
+    if let Some(pending_due) = marks.pending_due {
         fixed.push(MetaItem {
-            glyph: date.icon,
+            glyph: icon::ARROWS_CLOCKWISE,
             icon_size: ICON_SIZE_META,
             gap: SPACE_2,
-            text: Some(text(&date.text, color)),
-            color,
+            text: Some(text(pending_due, muted)),
+            color: muted,
         });
+    } else {
+        if let (Some(date), Some(color)) = (&row.date, date_color) {
+            fixed.push(MetaItem {
+                glyph: date.icon,
+                icon_size: ICON_SIZE_META,
+                gap: SPACE_2,
+                text: Some(text(&date.text, color)),
+                color,
+            });
+        }
+        if row.recurring {
+            fixed.push(MetaItem {
+                glyph: icon::REPEAT,
+                icon_size: ICON_SIZE_META,
+                gap: 0.0,
+                text: None,
+                color: date_color.unwrap_or(muted),
+            });
+        }
     }
-    if row.recurring {
-        fixed.push(MetaItem {
-            glyph: icon::REPEAT,
-            icon_size: ICON_SIZE_META,
-            gap: 0.0,
-            text: None,
-            color: date_color.unwrap_or(muted),
-        });
-    }
-    if let Some(waiting) = waiting {
+    if let Some(waiting) = marks.waiting {
         fixed.push(MetaItem {
             glyph: icon::ARROWS_CLOCKWISE,
             icon_size: ICON_SIZE_META,
@@ -1586,6 +1963,59 @@ mod tests {
         let shown: Vec<&str> = data.pending(now).map(|task| task.text.as_str()).collect();
         assert_eq!(shown, ["Buy milk"]);
         assert_eq!(data.count(Tab::Today), 0, "pending tasks are not counted");
+    }
+
+    #[test]
+    fn a_task_is_found_with_its_tab() {
+        let english = I18n::new(Locale::English);
+        let data = PanelData::new(
+            lists(
+                TodayView {
+                    overdue: vec![task("Expense report", day(2025, 12, 14), None)],
+                    today: vec![task("Review", day(2025, 12, 15), None)],
+                },
+                week(vec![(17, task("Demo", day(2025, 12, 17), None))]),
+            ),
+            &english,
+        );
+        let tab_of = |id: &str| data.find(&TaskId::new(id)).map(|(tab, _)| tab);
+        assert_eq!(tab_of("Expense report"), Some(Tab::Today));
+        assert_eq!(tab_of("Review"), Some(Tab::Today));
+        assert_eq!(tab_of("Demo"), Some(Tab::Upcoming));
+        assert_eq!(tab_of("Gone"), None);
+    }
+
+    #[test]
+    fn closing_the_editor_saves_only_a_change_with_a_title() {
+        let review = task("Review", day(2025, 12, 15), None);
+        let mut state = PanelState::new(Tab::Today);
+
+        state.editor = Some(Editor::open(&review));
+        assert_eq!(state.close_editor(true, "test"), None, "nothing changed");
+        assert!(state.editor.is_none());
+
+        let mut editor = Editor::open(&review);
+        editor.priority = Priority::P1;
+        editor.project = ProjectId::new("personal");
+        state.editor = Some(editor.clone());
+        assert_eq!(state.close_editor(false, "test"), None, "cancelled");
+
+        state.editor = Some(editor);
+        let edit = state.close_editor(true, "test").expect("an edit");
+        assert_eq!(edit.fields.priority, Some(Priority::P1));
+        assert_eq!(edit.project, Some(ProjectId::new("personal")));
+        assert_eq!(changed_fields(&edit), ["priority", "project"]);
+
+        let mut blank = Editor::open(&review);
+        blank.title = "  ".to_owned();
+        blank.priority = Priority::P1;
+        state.editor = Some(blank);
+        assert_eq!(
+            state.close_editor(true, "test"),
+            None,
+            "a blank title cancels"
+        );
+        assert!(state.editor.is_none());
     }
 
     #[test]

@@ -26,7 +26,8 @@ chrono-tz.workspace = true
 dark-light = { version = "3.0.0", default-features = false }
 directories.workspace = true
 eframe.workspace = true
-egui-phosphor = "0.15.0"
+# The filled weight draws the p1 to p3 priority flags (docs/design.md, Icons).
+egui-phosphor = { version = "0.15.0", features = ["fill"] }
 fluent-bundle = "0.16.0"
 fontique = { version = "0.13.0", default-features = false, features = ["system", "fontconfig-dlopen"] }
 keyring-core.workspace = true

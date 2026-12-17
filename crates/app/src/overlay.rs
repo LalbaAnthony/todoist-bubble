@@ -17,15 +17,16 @@ use tracing::{debug, info, warn};
 use crate::bubble::{self, BubbleLook, StatusMark};
 use crate::completion::Completions;
 use crate::dialog;
+use crate::editor::Edit;
 use crate::geometry::{self, PhysRect};
 use crate::i18n::I18n;
-use crate::panel_view::{self, PanelData, PanelInput};
+use crate::panel_view::{self, PanelData, PanelInput, PanelState};
 use crate::platform::{GlobalPointer, Platform};
 use crate::theme::{
     BUBBLE_MARGIN, MOTION_CLOSE, MOTION_OPEN, MOTION_OPEN_SCALE, PANEL_GAP, PANEL_MIN_SIZE,
     PANEL_SIZE, RESIZE_BAND, Tokens, WINDOW_MARGIN,
 };
-use crate::ui_state::{self, BubblePosition, PanelSize, Tab, UiState};
+use crate::ui_state::{self, BubblePosition, PanelSize, UiState};
 
 /// A press followed by a move longer than this is a drag (docs/specs.md, section 4.2).
 const DRAG_THRESHOLD_POINTS: f32 = 4.0;
@@ -103,13 +104,12 @@ pub struct Overlay {
     last_fix_up: Option<Instant>,
     panel: Option<PanelWindow>,
     panel_size: PanelSize,
-    tab: Tab,
+    /// The tab, the quick-add draft, the editor and the failed changes list.
+    panel_state: PanelState,
     closed_by_focus_at: Option<Instant>,
     panel_requested: bool,
     data: Option<PanelData>,
     syncing_since: Option<Instant>,
-    /// The quick-add text not entered yet, kept for the next opening.
-    draft: String,
     completions: Completions,
 }
 
@@ -142,12 +142,11 @@ impl Overlay {
                 width: PANEL_SIZE[0],
                 height: PANEL_SIZE[1],
             }),
-            tab: state.tab,
+            panel_state: PanelState::new(state.tab),
             closed_by_focus_at: None,
             panel_requested: false,
             data: None,
             syncing_since: None,
-            draft: String::new(),
             completions: Completions::new(animations),
         }
     }
@@ -213,7 +212,7 @@ impl Overlay {
         let look = BubbleLook {
             size: self.size,
             badge: bubble::badge_text(snapshot.badge_count),
-            status: snapshot.offline.then_some(StatusMark::Offline),
+            status: StatusMark::of(snapshot.failed, snapshot.offline),
             hovered: over_disc || dragging,
             pressed: self.press.as_ref().is_some_and(|press| !press.dragging),
         };
@@ -514,7 +513,8 @@ impl Overlay {
         );
     }
 
-    /// Starts the closing motion; the window goes once it ends.
+    /// Starts the closing motion, saving the editor as a click outside would; the window goes once
+    /// the motion ends.
     fn close_panel(&mut self, reason: &str) {
         let Some(panel) = &mut self.panel else {
             return;
@@ -522,6 +522,10 @@ impl Overlay {
         if panel.closing_since.is_some() {
             return;
         }
+        if let Some(edit) = self.panel_state.close_editor(true, "panel closed") {
+            self.commands.extend(edit_commands(edit));
+        }
+        self.panel_state.failed_open = false;
         let now = Instant::now();
         panel.closing_since = Some(now);
         let open_for = panel.opened_at.elapsed().as_millis();
@@ -609,9 +613,6 @@ impl Overlay {
                 Some(true) => panel.was_focused = true,
                 Some(false) if panel.was_focused => close_reason = Some("focus loss"),
                 _ => {}
-            }
-            if escape {
-                close_reason = Some("Esc");
             }
             if close_requested {
                 close_reason = Some("closed by the OS");
@@ -704,13 +705,24 @@ impl Overlay {
                     completing: &completing,
                     now: Utc::now(),
                 };
-                output = panel_view::show(ui, visible, &input, &mut self.tab, &mut self.draft);
+                output = panel_view::show(ui, visible, &input, &mut self.panel_state);
                 if closing_since.is_none() {
                     resize_handles(ui, visible);
                 }
             });
         if output.tab_changed {
-            self.commands.push(ui_state::save_tab(self.tab));
+            self.commands.push(ui_state::save_tab(self.panel_state.tab));
+        }
+        for edit in output.edits {
+            self.commands.extend(edit_commands(edit));
+        }
+        if let Some(id) = output.retry {
+            info!("failed change {id} retried");
+            self.commands.push(Command::Retry(id));
+        }
+        if let Some(id) = output.discard {
+            info!("failed change {id} discarded");
+            self.commands.push(Command::Discard(id));
         }
         for id in output.completed {
             debug!("task {id} completed in the panel");
@@ -722,13 +734,35 @@ impl Overlay {
         {
             info!("task added by quick-add");
             self.commands.push(Command::QuickAdd(text));
-            self.draft.clear();
+            self.panel_state.draft.clear();
             self.close_panel("quick-add");
+        }
+        if escape && !output.escape_handled && closing_since.is_none() {
+            self.close_panel("Esc");
         }
         if motion.moving {
             ctx.request_repaint();
         }
     }
+}
+
+/// The engine commands of a saved edit: the fields first, then the move (docs/specs.md, section
+/// 4.8).
+fn edit_commands(edit: Edit) -> Vec<Command> {
+    let mut commands = Vec::new();
+    if !edit.fields.is_empty() {
+        commands.push(Command::Update {
+            task: edit.task.clone(),
+            fields: edit.fields,
+        });
+    }
+    if let Some(project) = edit.project {
+        commands.push(Command::Move {
+            task: edit.task,
+            project,
+        });
+    }
+    commands
 }
 
 /// Whether the primary button went down on the disc while the bubble took clicks: the press went
@@ -988,5 +1022,38 @@ mod tests {
         assert_eq!(at(230.0, 598.0), Some(ResizeDirection::South));
         assert_eq!(at(418.0, 300.0), Some(ResizeDirection::East));
         assert_eq!(at(230.0, 300.0), None, "the content is not a handle");
+    }
+
+    #[test]
+    fn an_edit_sends_its_fields_then_its_move() {
+        use bubble_core::TaskFields;
+        use todoist_api::{Priority, ProjectId, TaskId};
+
+        let task = TaskId::new("t1");
+        let fields = TaskFields {
+            priority: Some(Priority::P2),
+            ..TaskFields::default()
+        };
+        let work = ProjectId::new("work");
+        let both = edit_commands(Edit {
+            task: task.clone(),
+            fields: fields.clone(),
+            project: Some(work.clone()),
+        });
+        assert_eq!(both.len(), 2);
+        assert!(
+            matches!(&both[0], Command::Update { task: t, fields: f } if *t == task && *f == fields)
+        );
+        assert!(
+            matches!(&both[1], Command::Move { task: t, project } if *t == task && *project == work)
+        );
+
+        let moved = edit_commands(Edit {
+            task: task.clone(),
+            fields: TaskFields::default(),
+            project: Some(work.clone()),
+        });
+        assert_eq!(moved.len(), 1, "no empty update");
+        assert!(matches!(&moved[0], Command::Move { .. }));
     }
 }

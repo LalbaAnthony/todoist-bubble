@@ -253,6 +253,8 @@ pub const TYPE_TASK: TypeToken = type_token(14.0, 20.0, Weight::Regular);
 pub const TYPE_CONTROL: TypeToken = type_token(13.0, 18.0, Weight::Regular);
 pub const TYPE_SECTION: TypeToken = type_token(13.0, 18.0, Weight::Semibold);
 pub const TYPE_META: TypeToken = type_token(12.0, 16.0, Weight::Regular);
+/// The failed changes entry in the footer.
+pub const TYPE_META_STRONG: TypeToken = type_token(12.0, 16.0, Weight::Semibold);
 /// docs/design.md asks for tabular figures, which egui cannot select: the UI fonts' default
 /// figures are used.
 pub const TYPE_BADGE: TypeToken = type_token(11.0, 14.0, Weight::Semibold);
@@ -282,6 +284,8 @@ pub const QUICK_ADD_HEIGHT: f32 = 40.0;
 pub const QUICK_ADD_HEIGHT_OVERLAY: f32 = 48.0;
 pub const TAB_BAR_HEIGHT: f32 = 40.0;
 pub const FOOTER_HEIGHT: f32 = 36.0;
+/// The failed changes entry in the footer.
+pub const FOOTER_BUTTON_HEIGHT: f32 = 26.0;
 pub const SETTINGS_ROW_HEIGHT: f32 = 40.0;
 pub const BUTTON_HEIGHT: f32 = 32.0;
 /// Inline editor and lists.
@@ -367,6 +371,23 @@ pub const CHECKBOX_DASH_GAP: f32 = 2.0;
 /// the hover preview uses `CHECKBOX_RING_WIDTH`.
 pub const CHECK_MARK_SIZE: f32 = 10.0;
 pub const CHECK_MARK_WIDTH: f32 = 2.0;
+/// The border of the selected priority button in the editor.
+pub const SELECTED_BORDER_WIDTH: f32 = 1.5;
+/// The checkbox of a label in the editor's labels list, and its check.
+pub const MENU_CHECKBOX_SIZE: f32 = 14.0;
+pub const MENU_CHECK_MARK_SIZE: f32 = 8.0;
+/// A list of the editor taller than this scrolls.
+pub const MENU_MAX_HEIGHT: f32 = 240.0;
+/// The description field grows with its text from the first to the second number of lines,
+/// then scrolls.
+pub const DESCRIPTION_MIN_LINES: usize = 2;
+pub const DESCRIPTION_MAX_LINES: usize = 6;
+/// The calendar button at the due date field's right end.
+pub const FIELD_BUTTON_SIZE: [f32; 2] = [28.0, 26.0];
+/// A day of the date picker's grid; its height is `MENU_ITEM_HEIGHT`.
+pub const PICKER_CELL_WIDTH: f32 = 32.0;
+/// The weekday row of the date picker.
+pub const PICKER_WEEKDAY_HEIGHT: f32 = 20.0;
 /// Vertical padding of the empty Today tab.
 pub const EMPTY_STATE_PADDING_Y: f32 = 40.0;
 /// Transparent margin around the panel and the dialog windows, wide enough for `shadow.window`.

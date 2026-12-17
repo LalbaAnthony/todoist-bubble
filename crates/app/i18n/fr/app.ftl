@@ -71,6 +71,91 @@ footer-offline-queued = { $count ->
 footer-auth-error = Erreur d'authentification
 footer-not-synced = Pas encore synchronisé
 
+# $count : le nombre de modifications refusées, 1 ou plus. Ouvre la liste des modifications refusées.
+footer-failed = { $count ->
+    [one] 1 modification refusée
+   *[other] { $count } modifications refusées
+}
+
+## Éditeur et sélecteur de date (docs/specs.md, section 4.8)
+
+# $title : le titre de la tâche. Lecteurs d'écran : un clic sur la ligne ouvre l'éditeur.
+row-edit = Modifier « { $title } »
+editor-label = Modifier la tâche
+editor-title = Titre
+editor-description = Description
+editor-due = Échéance
+editor-due-empty = Aucune date
+editor-pick-date = Choisir une date
+editor-priority = Priorité
+# $level : 1 à 4. L'infobulle et le nom pour les lecteurs d'écran de chaque bouton de priorité.
+editor-priority-level = Priorité { $level }
+editor-project = Projet
+editor-labels = Étiquettes
+editor-labels-empty = Aucune étiquette
+editor-hint = Entrée enregistre, Échap annule
+editor-cancel = Annuler
+editor-save = Enregistrer
+# $month : jan à dec ; $year : l'année.
+picker-month = { $month ->
+    [jan] janvier
+    [feb] février
+    [mar] mars
+    [apr] avril
+    [may] mai
+    [jun] juin
+    [jul] juillet
+    [aug] août
+    [sep] septembre
+    [oct] octobre
+    [nov] novembre
+   *[dec] décembre
+} { $year }
+# $day : mon, tue, wed, thu, fri, sat ou sun. Les têtes des colonnes du sélecteur.
+picker-weekday = { $day ->
+    [mon] lu
+    [tue] ma
+    [wed] me
+    [thu] je
+    [fri] ve
+    [sat] sa
+   *[sun] di
+}
+picker-previous = Mois précédent
+picker-next = Mois suivant
+picker-time = Heure
+picker-time-hint = 09:30
+picker-recurring = Une date fixe supprime la récurrence.
+
+## Modifications refusées (docs/specs.md, section 4.12)
+
+failed-title = Modifications refusées
+failed-back = Retour aux tâches
+failed-kind-quick-add = Ajout rapide
+# $fields : les champs modifiés, valeurs de failed-field séparées par des virgules.
+failed-kind-edit = Modification : { $fields }
+# $field : title, description, due, priority ou labels.
+failed-field = { $field ->
+    [title] titre
+    [description] description
+    [due] échéance
+    [priority] priorité
+   *[labels] étiquettes
+}
+# $project : le nom du projet.
+failed-kind-move = Déplacement vers { $project }
+failed-kind-move-unknown = Déplacement vers un autre projet
+failed-kind-complete = Terminer
+failed-discard = Abandonner
+failed-retry = Réessayer
+failed-unknown-task = Tâche inconnue
+# $message : le message de Todoist, en anglais.
+failed-refused = Todoist a refusé la modification : { $message }
+failed-behind = Attend derrière la modification refusée.
+failed-other-account = Faite avec un autre compte Todoist que celui connecté.
+failed-no-task = Sa tâche n'a jamais été créée.
+failed-maybe-applied = Todoist l'a peut-être déjà ajoutée : Réessayer la cherche d'abord.
+
 ## Dates et heures (docs/specs.md, section 4.13)
 
 # $day : mon, tue, wed, thu, fri, sat ou sun. Noms des sections À venir.
@@ -120,3 +205,10 @@ date-day-month = { $day ->
 } { $month }
 # Format 24 heures. $hour12 : 1 à 12 ; $hour24 : 00 à 23 ; $minute : 00 à 59 ; $period : am ou pm.
 time = { $hour24 }:{ $minute }
+# Une date du sélecteur : mer. 17 déc. 2025. $weekday et $month : weekday-short et month-short ; $day : un nombre ; $year : l'année.
+date-full = { $weekday } { $day ->
+    [1] 1er
+   *[other] { $day }
+} { $month } { $year }
+# Une date du sélecteur avec son heure : mer. 17 déc. 2025 11:00.
+date-time = { $date } { $time }

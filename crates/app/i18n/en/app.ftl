@@ -71,6 +71,91 @@ footer-offline-queued = { $count ->
 footer-auth-error = Authentication error
 footer-not-synced = Not synced yet
 
+# $count: the number of failed changes, 1 or more. Opens the failed changes list.
+footer-failed = { $count ->
+    [one] 1 failed change
+   *[other] { $count } failed changes
+}
+
+## Inline editor and date picker (docs/specs.md, section 4.8)
+
+# $title: the task's title. Screen readers: a click on the row opens the editor.
+row-edit = Edit { $title }
+editor-label = Edit task
+editor-title = Title
+editor-description = Description
+editor-due = Due date
+editor-due-empty = No date
+editor-pick-date = Pick a date
+editor-priority = Priority
+# $level: 1 to 4. The tooltip and screen reader name of each priority button.
+editor-priority-level = Priority { $level }
+editor-project = Project
+editor-labels = Labels
+editor-labels-empty = No labels
+editor-hint = Enter saves, Esc cancels
+editor-cancel = Cancel
+editor-save = Save
+# $month: jan to dec; $year: the year.
+picker-month = { $month ->
+    [jan] January
+    [feb] February
+    [mar] March
+    [apr] April
+    [may] May
+    [jun] June
+    [jul] July
+    [aug] August
+    [sep] September
+    [oct] October
+    [nov] November
+   *[dec] December
+} { $year }
+# $day: mon, tue, wed, thu, fri, sat or sun. The heads of the picker's columns.
+picker-weekday = { $day ->
+    [mon] Mo
+    [tue] Tu
+    [wed] We
+    [thu] Th
+    [fri] Fr
+    [sat] Sa
+   *[sun] Su
+}
+picker-previous = Previous month
+picker-next = Next month
+picker-time = Time
+picker-time-hint = 9:30 AM
+picker-recurring = A fixed date removes the recurrence.
+
+## Failed changes (docs/specs.md, section 4.12)
+
+failed-title = Failed changes
+failed-back = Back to the task list
+failed-kind-quick-add = Quick add
+# $fields: the changed fields, failed-field values joined with commas.
+failed-kind-edit = Edit: { $fields }
+# $field: title, description, due, priority or labels.
+failed-field = { $field ->
+    [title] title
+    [description] description
+    [due] due date
+    [priority] priority
+   *[labels] labels
+}
+# $project: the project's name.
+failed-kind-move = Move to { $project }
+failed-kind-move-unknown = Move to another project
+failed-kind-complete = Complete
+failed-discard = Discard
+failed-retry = Retry
+failed-unknown-task = Unknown task
+# $message: Todoist's message, in English.
+failed-refused = Todoist refused the change: { $message }
+failed-behind = Waits behind the refused change.
+failed-other-account = Made with another Todoist account than the one signed in.
+failed-no-task = Its task was never created.
+failed-maybe-applied = Todoist may have added it already: Retry looks for it first.
+
 ## Dates and times (docs/specs.md, section 4.13)
 
 # $day: mon, tue, wed, thu, fri, sat or sun. Upcoming section names.
@@ -117,3 +202,7 @@ time = { $hour12 }:{ $minute } { $period ->
     [am] AM
    *[pm] PM
 }
+# A date from the date picker: Wed 17 Dec 2025. $weekday and $month: weekday-short and month-short; $day: a number; $year: the year.
+date-full = { $weekday } { $day } { $month } { $year }
+# A date from the date picker with its time: Wed 17 Dec 2025 11:00 AM.
+date-time = { $date } { $time }

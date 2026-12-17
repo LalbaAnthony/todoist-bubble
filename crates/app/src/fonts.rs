@@ -21,8 +21,11 @@ pub const SEMIBOLD: &str = "semibold";
 /// Named egui family holding the Phosphor icons only. Phosphor maps `a` to `z` to blank glyphs,
 /// so it never comes before a text font.
 pub const ICONS: &str = "icons";
+/// The same icons, filled: the same code points in Phosphor's fill weight.
+pub const ICONS_FILL: &str = "icons-fill";
 
 const ICONS_KEY: &str = "phosphor-regular";
+const ICONS_FILL_KEY: &str = "phosphor-fill";
 
 /// A family the UI font is looked up in, in order of preference.
 struct UiFamily {
@@ -199,6 +202,16 @@ pub fn load() -> SystemFonts {
     definitions
         .families
         .insert(FontFamily::Name(ICONS.into()), vec![ICONS_KEY.to_owned()]);
+    definitions.font_data.insert(
+        ICONS_FILL_KEY.to_owned(),
+        Arc::new(FontData::from_static(
+            egui_phosphor::Variant::Fill.font_bytes(),
+        )),
+    );
+    definitions.families.insert(
+        FontFamily::Name(ICONS_FILL.into()),
+        vec![ICONS_FILL_KEY.to_owned()],
+    );
 
     report.push(format!("total {} ms", started.elapsed().as_millis()));
     SystemFonts {
