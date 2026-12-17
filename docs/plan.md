@@ -207,13 +207,16 @@ Done when: the three entry points work on Windows and Linux.
 
 Goal: every setting of specs section 4.9 and the remaining OS behaviors.
 
-- [ ] Settings window with every row.
-- [ ] Hotkey recorder and re-registration.
-- [ ] Start with the OS, registered at first launch.
-- [ ] Theme, language, bubble size and log level applied at once.
-- [ ] Sign out with its confirmation.
-- [ ] Settings item in the tray and bubble menus, between Show bubble and Open logs folder.
-- [ ] Bubble hidden over fullscreen windows, on Windows and X11.
+- [x] Settings window with every row, opened from the menus and the panel footer.
+- [x] Hotkey recorder and re-registration.
+- [x] Start at login, written again at every launch to match the setting.
+- [x] Theme, language, bubble size and log level applied at once.
+- [x] Sign out with its confirmation.
+- [x] Settings item in the tray and bubble menus, between Show bubble and Open logs folder.
+- [x] Bubble hidden over fullscreen windows, on Windows and X11.
+- [x] `--demo` with a live settings window, `--gallery` with its states.
+
+Decisions taken at the start: the settings window in the application's frame on the monitor under the pointer, with a translated title; every change applied and written at once, `settings.toml` edited in place; its groups and rows; the masked token with its last 4 characters; Replace through the first-run window; Sign out confirmed in its row, clearing the queue and the failed changes but not the UI state, then the first-run window; the hotkey recorder, its valid combinations and the refused hotkey; Start at login written again at every launch; the fullscreen rule; Settings and Open logs folder in the menus and the settings button in the footer; System re-reading the OS theme; the resized bubble keeping its edge and center; and the failure messages. They are recorded in `docs/specs.md`, sections 4.2, 4.9, 4.10, 4.13, 6.3 and 6.6, and in `docs/design.md`.
 
 Done when: every setting works and survives a restart, on Windows and Linux.
 
