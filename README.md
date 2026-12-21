@@ -32,7 +32,7 @@ The releases are not signed: SmartScreen warns about an unknown publisher on the
 x86_64 with glibc 2.36 or later (Debian 12, Ubuntu 24.04 and later), an X11 session or a Wayland session with XWayland, and a running Secret Service keyring such as gnome-keyring or KWallet: without one, the application explains why and exits. The tray icon needs a StatusNotifierItem host; on GNOME, install the AppIndicator extension.
 
 - Debian and Ubuntu: `sudo apt install ./todoist-bubble_<version>_amd64.deb`, which adds the application to the menu.
-- Other distributions: extract `bubble-for-todoist-<version>-linux-x86_64.tar.gz` and start `./todoist-bubble`. For a menu entry, copy `todoist-bubble` to `~/.local/bin`, `todoist-bubble.desktop` to `~/.local/share/applications` and `todoist-bubble.png` to `~/.local/share/icons/hicolor/256x256/apps`.
+- Other distributions: extract `bubble-for-todoist-<version>-linux-x86_64.tar.gz` and start `todoist-bubble` from the folder it creates. For a menu entry, copy `todoist-bubble` to `~/.local/bin`, `todoist-bubble.desktop` to `~/.local/share/applications` and `todoist-bubble.png` to `~/.local/share/icons/hicolor/256x256/apps`.
 
 ## Usage
 
