@@ -185,6 +185,7 @@ Opened from the tray menu, the bubble menu and the settings button of the panel 
 ### 4.13 Theme and language
 
 - The theme follows the OS light or dark setting, with the override in the settings. The OS setting is read at startup (the Windows registry, the XDG desktop portal on Linux), and again when System is chosen in the settings: any other change made while the application runs applies at the next launch. When the OS gives no answer (no portal, no preference, an unreadable registry), the theme is dark.
+- Every window carries the application mark in the theme's colors as its icon, shown in the taskbar and Alt+Tab by the windows that have an entry there, and changed with the theme. The executable, the installer and the Linux packages carry the packaged icon instead (section 7.5), which does not follow the theme.
 - The UI is in English and French, chosen from the OS locale with the override in the settings; any other locale falls back to English. A change of theme or language in the settings applies at once to every window. All strings live in Fluent catalogs. Error details that come from the OS or a library stay in English, as in the log.
 - Times are shown in 24-hour format in French (`09:30`) and 12-hour format in English (`9:30 AM`). Dates are abbreviated: `lun. 15 déc.` and `Mon 15 Dec` in section headers, with the full weekday name for the days after tomorrow (`Mercredi 17 déc.`, `Wednesday 17 Dec`), and `12 déc.`, `1er déc.`, `12 Dec` in rows.
 - The OS animation setting (Windows "Animation effects", GNOME "Animations" through the XDG desktop portal) is read once at startup too; when the OS gives no answer, the windows animate.
@@ -285,6 +286,7 @@ All crates use edition 2024 and `publish = false`. The Rust version is pinned in
 | OS animations       | `zbus` on Linux, the XDG desktop portal's blocking client, in the version `dark-light` uses              |
 | Paths               | `directories`                                                                                            |
 | Logging             | `tracing`, `tracing-subscriber`, `tracing-appender`                                                      |
+| Executable icon     | `resvg`, in the build script, without its default features                                               |
 | Tests               | `wiremock`, `tokio` test runtime                                                                         |
 
 ### 6.4 Local store
@@ -351,13 +353,14 @@ The project follows the team's Docker conventions where they apply, with these d
 
 ### 7.3 Files
 
-| File                  | Role                                                                           |
-| --------------------- | ------------------------------------------------------------------------------ |
-| `docker-compose.yml`  | `name: todoist-bubble`, one service `app-dev` in the `dev` profile             |
-| `Dockerfile.dev`      | Dev toolchain image                                                            |
-| `Dockerfile.prod`     | Release build and packaging                                                    |
-| `.dockerignore`       | Shared by both: excludes `.git`, `.env*`, `target`, `dist` and local artifacts |
-| `docker/dev-watch.sh` | Build, test and lint loop run by `app-dev`                                     |
+| File                   | Role                                                                           |
+| ---------------------- | ------------------------------------------------------------------------------ |
+| `docker-compose.yml`   | `name: todoist-bubble`, one service `app-dev` in the `dev` profile             |
+| `Dockerfile.dev`       | Dev toolchain image                                                            |
+| `Dockerfile.prod`      | Release build and packaging                                                    |
+| `.dockerignore`        | Shared by both: excludes `.git`, `.env*`, `target`, `dist` and local artifacts |
+| `docker/dev-watch.sh`  | Build, test and lint loop run by `app-dev`                                     |
+| `packaging/package.sh` | The packaging run by the `package` stage of `Dockerfile.prod`                  |
 
 ### 7.4 Development
 
@@ -375,29 +378,39 @@ The project follows the team's Docker conventions where they apply, with these d
 
 - Command: `docker buildx build -f Dockerfile.prod --target artifacts --output type=local,dest=dist .`
 - Stages:
-  - `builder`: `rust:<pinned version>-slim-bookworm` (glibc 2.36), mingw-w64, the X11 and OpenGL development libraries, NSIS, zip, cargo-deb at a pinned version. Dependency manifests first, `cargo fetch`, then the source; release builds for both targets with BuildKit cache mounts for the registry and the target folder.
-  - `package`: builds the packages and a `SHA256SUMS` file into `/dist`.
+  - `builder`: `rust:<pinned version>-slim-bookworm` (glibc 2.36), mingw-w64, the X11 and OpenGL development libraries, NSIS, zip, librsvg's `rsvg-convert` and icoutils' `icotool` for the icons, dpkg-dev for cargo-deb's `$auto` dependencies, cargo-deb at a pinned version. Dependency manifests first, `cargo fetch`, then the source; release builds for both targets with BuildKit cache mounts for the registry and the target folder, the two binaries then copied out of the cache. Cargo runs four jobs, the CPU count of GitHub's runners, so that a 4 GB Docker VM on a many-core host does not run out of memory.
+  - `package`: copies the README, the licenses and `packaging/` after the builds, so that changing them rebuilds no binary, and runs `packaging/package.sh`, which builds the packages and a `SHA256SUMS` file into `/dist`.
   - `artifacts`: `FROM scratch`, holding only `/dist`.
+- The binaries use the crate's default renderer, wgpu, until the window spike (lot 1) settles the renderer: that decision then changes the default feature only.
 - Packages:
 
-| File                                                    | Content                                                                                                               |
-| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `bubble-for-todoist-<version>-windows-x86_64.zip`       | `todoist-bubble.exe`, licenses, README                                                                                |
-| `bubble-for-todoist-<version>-windows-x86_64-setup.exe` | NSIS installer: Start menu entry, uninstaller that also removes the autostart entry                                   |
-| `bubble-for-todoist-<version>-linux-x86_64.tar.gz`      | binary, `.desktop` file, icon, licenses, README                                                                       |
-| `todoist-bubble_<version>_amd64.deb`                    | cargo-deb package declaring the X11, OpenGL and D-Bus runtime dependencies and recommending a Secret Service provider |
-| `SHA256SUMS`                                            | checksums of the files above                                                                                          |
+| File                                                    | Content                                                                                                                                                                              |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bubble-for-todoist-<version>-windows-x86_64.zip`       | a `bubble-for-todoist-<version>-windows-x86_64` folder: `todoist-bubble.exe`, licenses, README                                                                                       |
+| `bubble-for-todoist-<version>-windows-x86_64-setup.exe` | NSIS installer, described below                                                                                                                                                      |
+| `bubble-for-todoist-<version>-linux-x86_64.tar.gz`      | a `bubble-for-todoist-<version>-linux-x86_64` folder: binary, `.desktop` file, the icon as SVG and as a 256 px PNG, licenses, README                                                 |
+| `todoist-bubble_<version>_amd64.deb`                    | cargo-deb package: binary, `.desktop` file, icons in the hicolor theme, README; X11, EGL, fontconfig and D-Bus runtime dependencies; recommends a Secret Service provider and Vulkan |
+| `SHA256SUMS`                                            | checksums of the files above                                                                                                                                                         |
 
+- The file names carry the SemVer version; inside the `.deb`, a pre-release is written as Debian sorts it (`0.1.0~rc.1`). The `.deb`'s maintainer is `Anthony Lalba <anthony.lalba@proton.me>`.
+- The icon of the packages, `crates/app/assets/todoist-bubble.svg` (`docs/design.md`, Icons), is the only source: the build script draws it into the Windows executable's icon resource with resvg and links it through mingw-w64's windres, and `packaging/package.sh` draws the Linux PNG sizes and the installer's ICO file with `rsvg-convert` and `icotool`.
+- The `.desktop` file: name `Bubble for Todoist`, comment `Unofficial desktop overlay for Todoist` (French: `Surcouche de bureau non officielle pour Todoist`), category Utility, `StartupWMClass=todoist-bubble`.
+- The NSIS installer (`packaging/windows/installer.nsi`), in English or in French after the Windows language, with the package icon:
+  - Installs for the current user in `%LOCALAPPDATA%\Programs\Bubble for Todoist`, without elevation, or, for an administrator who chooses it on its first page (current user preselected), for all users in `C:\Program Files\Bubble for Todoist`. An administrator gets the UAC prompt when the installer starts. A new version finds the previous install's mode and folder again.
+  - Writes the executable, the licenses, the README and `uninstall.exe`; a Start menu entry `Bubble for Todoist` and no desktop shortcut; the uninstall key `todoist-bubble`, in HKCU or HKLM after the mode, with the publisher `Anthony Lalba`, the version, the icon and the repository URL.
+  - Before writing, and before uninstalling, it checks whether the application runs: the folder's executable locked, or a single-instance pipe `todoist-bubble-*` present. Then it says `Bubble for Todoist is open. Quit it from its menu, then click Retry.` (`Bubble for Todoist est ouvert. Quittez-le depuis son menu, puis cliquez sur Réessayer.`) with Retry and Cancel; Cancel stays on the page. Nothing is closed by force.
+  - The finish page offers to start the application, ticked, through Explorer, so that it never runs with the installer's elevation.
+  - The uninstaller removes the files, the Start menu entry, the uninstall key and the autostart entry of the user who runs it (the Run value and its StartupApproved state). Its confirmation page has an unticked checkbox `Also delete my settings, cache, logs and saved token` (`Supprimer aussi mes réglages, le cache, les logs et le jeton enregistré`): ticked, it deletes that user's `%APPDATA%\todoist-bubble` and `%LOCALAPPDATA%\todoist-bubble` folders and the token from the Credential Manager.
 - MSI is not produced: WiX needs Windows.
 
 ## 8. CI and releases
 
 - GitHub Actions, workflow files named after the team convention: `*.flow.yml` for triggered workflows, `*.inc.yml` for reusable ones.
-- `ci.flow.yml`, on every push and pull request: builds the `Dockerfile.dev` image and runs `cargo fmt --check`, clippy for both targets with `-D warnings`, and the tests; then runs the production build and keeps `dist/` as workflow artifacts. BuildKit layer cache in the GitHub Actions cache.
-- `release.flow.yml`, on a `v*` tag: the same checks, a check that the tag matches the version in the workspace `Cargo.toml` (the job fails otherwise), the production build, release notes generated by git-cliff for that version, and a GitHub Release with the packages and `SHA256SUMS`.
-- Versioning: SemVer, one version for the whole workspace. It stays `0.0.0` until the v0.1.0 release.
-- Changelog: `CHANGELOG.md` generated by git-cliff from the Conventional Commits history, configured in `cliff.toml`, run through its Docker image at a pinned version.
-- Release procedure: bump the workspace version, regenerate `CHANGELOG.md`, commit `chore(release): vX.Y.Z`, tag `vX.Y.Z`, push the tag.
+- `ci.flow.yml`, on every push and pull request: builds the `Dockerfile.dev` image and runs `cargo fmt --check`, clippy for both targets with `-D warnings`, and the tests (`checks.inc.yml`); runs the production build and keeps `dist/` as the `packages` workflow artifact (`build.inc.yml`); and, until the window spike settles the renderer, builds the release binaries of both targets with each renderer in the dev image, kept as workflow artifacts for its manual checks. BuildKit layer cache in the GitHub Actions cache.
+- `release.flow.yml`, on a `v*` tag: the same checks, a check that the tag matches the version in the workspace `Cargo.toml` (the job fails otherwise), the production build, release notes generated by git-cliff for that version, and a GitHub Release titled `Bubble for Todoist <version>` with the packages and `SHA256SUMS`. A tag with a pre-release part (`v0.1.0-rc.1`) makes a pre-release, whose notes are the changes since the last release.
+- Versioning: SemVer, one version for the whole workspace. It stays `0.0.0` until the first pre-release of v0.1.0 (`0.1.0-rc.1`), which tests the release pipeline: a pre-release bumps the workspace version like a release, since its tag must match it too (owner decision on 2026-12-21).
+- Changelog: `CHANGELOG.md` generated by git-cliff from the Conventional Commits history, configured in `cliff.toml`, run through its Docker image at a pinned version. Every commit type is listed, grouped as Features, Bug fixes, Performance, Refactoring, Documentation, Build, CI, Tests and Chores; `chore(release)` commits are left out, and pre-release tags fold into the next release.
+- Release procedure: bump the workspace version and update `Cargo.lock`, regenerate `CHANGELOG.md`, commit `chore(release): vX.Y.Z`, tag `vX.Y.Z`, push the commit and the tag. A pre-release follows the same steps without regenerating `CHANGELOG.md`, where pre-releases fold into the next release.
 - Releases are unsigned: Windows SmartScreen shows an "unknown publisher" warning.
 
 ## 9. Testing
@@ -419,9 +432,11 @@ The project follows the team's Docker conventions where they apply, with these d
 │   ├── todoist-api/
 │   ├── core/
 │   └── app/
-│       ├── assets/         icons
+│       ├── assets/         packaged icon (SVG)
+│       ├── build.rs        icon resource of the Windows executable
 │       └── i18n/           en/, fr/ Fluent catalogs
 ├── packaging/
+│   ├── package.sh          packaging, run by Dockerfile.prod
 │   ├── windows/            NSIS script
 │   └── linux/              .desktop file
 ├── docker/
@@ -456,6 +471,8 @@ License: MIT OR Apache-2.0.
 - Mocked tests cannot detect a change in the Todoist API. A response that no longer matches the expected model stops sync until the application is updated.
 - Linux binaries need glibc 2.36 or later: Ubuntu 22.04 is not supported.
 - Unsigned Windows binaries trigger SmartScreen warnings.
+- The Windows installer finds the single-instance pipe of any user: while another session runs the application, it asks to quit it all the same.
+- An all-users uninstall removes the autostart entry, and on request the data, of the user who runs it only: other users keep theirs. An administrator who elevates with another account's credentials installs and uninstalls with that account's per-user folders.
 - The name "Bubble for Todoist" and the README note avoid presenting the application as a Doist product; no Todoist logo is used.
 
 ## 12. Defaults to confirm
