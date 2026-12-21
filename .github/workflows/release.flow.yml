@@ -1,0 +1,85 @@
+name: Release
+
+# A `v*` tag publishes a GitHub Release (docs/specs.md, section 8): the checks, the tag compared with
+# the workspace version, the production build, then the release with every package, SHA256SUMS and
+# notes written by git-cliff. A tag with a pre-release part (v0.1.0-rc.1) makes a pre-release.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.inc.yml
+
+  version:
+    name: Tag matches the version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compare the tag with the workspace version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [[ "v${version}" != "${TAG}" ]]; then
+            echo "::error::The tag ${TAG} does not match the version ${version} of the workspace Cargo.toml."
+            exit 1
+          fi
+
+  build:
+    needs: [checks, version]
+    uses: ./.github/workflows/build.inc.yml
+
+  release:
+    name: GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # git-cliff reads the whole history and its tags.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: dist
+
+      # Pre-release tags are left out of the changelog's releases (cliff.toml): the notes of a
+      # pre-release are the changes since the last release.
+      - name: Write the release notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "${TAG}" == *-* ]]; then
+            range=(--unreleased --tag "${TAG}")
+          else
+            range=(--latest)
+          fi
+          docker run --rm -v "${PWD}:/app" -w /app orhunp/git-cliff:2.14.2 \
+            "${range[@]}" --strip header --output RELEASE_NOTES.md
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          prerelease=()
+          if [[ "${TAG}" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          gh release create "${TAG}" dist/* --verify-tag \
+            --title "Bubble for Todoist ${TAG#v}" \
+            --notes-file RELEASE_NOTES.md \
+            "${prerelease[@]}"

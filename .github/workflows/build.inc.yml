@@ -1,0 +1,35 @@
+name: Build
+
+# The production build of Dockerfile.prod (docs/specs.md, sections 7.5 and 8): every package and
+# SHA256SUMS, kept as the `packages` workflow artifact.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    name: Release packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build the packages
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.prod
+          target: artifacts
+          outputs: type=local,dest=dist
+          cache-from: type=gha,scope=prod
+          cache-to: type=gha,scope=prod,mode=max
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: dist/
+          if-no-files-found: error

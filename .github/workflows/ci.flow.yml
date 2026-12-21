@@ -13,9 +13,13 @@ jobs:
   checks:
     uses: ./.github/workflows/checks.inc.yml
 
-  # Release binaries of both targets, kept as workflow artifacts for the manual checks (docs/plan.md, workflow).
-  # Built with the dev image until the production build of docs/plan.md, lot 10, replaces this job.
-  # Window spike: one build per renderer.
+  # Every release package, as the release workflow builds them, with the default renderer.
+  packages:
+    uses: ./.github/workflows/build.inc.yml
+
+  # Release binaries of both targets and both renderers, built with the dev image, for the manual
+  # checks of the window spike (docs/plan.md, lot 1). Kept until lot 1 settles the renderer (lot 10
+  # decision); the packages job then covers the manual checks alone.
   binaries:
     name: Release binaries (${{ matrix.renderer }})
     runs-on: ubuntu-latest
