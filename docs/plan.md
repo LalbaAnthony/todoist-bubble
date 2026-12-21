@@ -17,7 +17,7 @@ Version 0.1 of the plan, written on 2026-12-15 with the project owner. It splits
 - [x] Lot 8: hotkey, tray and menus
 - [x] Lot 9: settings and OS integration
 - [x] Lot 10: release pipeline
-- [ ] Lot 11: finish and v0.1.0
+- [x] Lot 11: finish and v0.1.0
 
 ## Workflow
 
@@ -244,6 +244,6 @@ Goal: the first public release.
 - [x] Manual test checklist run on Windows 10 or 11 and on Linux (X11, and XWayland on GNOME or KDE).
 - [x] README: installation, usage, known limitations.
 - [x] Specs section 12 defaults confirmed or changed.
-- [ ] Version bump, changelog, tag `v0.1.0`.
+- [x] Version bump, changelog, tag `v0.1.0`.
 
 Done when: v0.1.0 is published on GitHub Releases.
