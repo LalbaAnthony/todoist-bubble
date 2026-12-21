@@ -573,7 +573,7 @@ dependencies = [
 
 [[package]]
 name = "bubble-core"
-version = "0.0.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -4747,7 +4747,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "todoist-api"
-version = "0.0.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -4763,7 +4763,7 @@ dependencies = [
 
 [[package]]
 name = "todoist-bubble"
-version = "0.0.0"
+version = "0.1.0-rc.1"
 dependencies = [
  "auto-launch",
  "bubble-core",
