@@ -25,6 +25,10 @@ jobs:
           file: Dockerfile.prod
           target: artifacts
           outputs: type=local,dest=dist
+          # The attestations would land in dist/ as provenance.json and sbom files, next to the
+          # packages and outside SHA256SUMS.
+          provenance: false
+          sbom: false
           cache-from: type=gha,scope=prod
           cache-to: type=gha,scope=prod,mode=max
 
