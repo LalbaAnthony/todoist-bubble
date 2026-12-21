@@ -5,18 +5,18 @@ Version 0.1 of the plan, written on 2026-12-15 with the project owner. It splits
 ## Progress
 
 - [x] Lot 0: scaffold
-- [ ] Lot 1: window spike
+- [x] Lot 1: window spike
 - [x] Lot 2: Todoist API client
 - [x] Lot 3: core, store and read sync
 - [x] Lot 4a: app runtime
-- [ ] Lot 4b: app look
-- [ ] Lot 5: read-only panel
-- [ ] Lot 6: core, offline queue
-- [ ] Lot 7a: quick-add and completion
-- [ ] Lot 7b: inline editor and failed changes
-- [ ] Lot 8: hotkey, tray and menus
-- [ ] Lot 9: settings and OS integration
-- [ ] Lot 10: release pipeline
+- [x] Lot 4b: app look
+- [x] Lot 5: read-only panel
+- [x] Lot 6: core, offline queue
+- [x] Lot 7a: quick-add and completion
+- [x] Lot 7b: inline editor and failed changes
+- [x] Lot 8: hotkey, tray and menus
+- [x] Lot 9: settings and OS integration
+- [x] Lot 10: release pipeline
 - [ ] Lot 11: finish and v0.1.0
 
 ## Workflow
@@ -26,7 +26,7 @@ Version 0.1 of the plan, written on 2026-12-15 with the project owner. It splits
 - Commits are atomic and follow Conventional Commits. They are made when the owner asks, and the lot branch is pushed after each commit.
 - There is no pull request: the finished lot is merged into `develop` locally, `develop` is pushed and the lot branch is deleted.
 - A lot is done when the Docker dev loop and CI are green (format, clippy for both targets, tests), the docs it makes stale are updated, and, for lots marked "Linux check", the owner has run it on their Linux machine.
-- From lot 0, CI keeps the Windows and Linux release binaries of each push as workflow artifacts: the Linux checks use them. They are built with the dev image, with each renderer, until lot 1 settles the renderer; from lot 10, CI also keeps every release package of each push as the `packages` artifact. The Linux binary loses its executable bit in the artifact zip: run `chmod +x todoist-bubble` after downloading it.
+- CI keeps every release package of each push as the `packages` workflow artifact: the Linux checks use them. Until lot 1 settled the renderer, it kept release binaries built with the dev image, one per renderer.
 - The code of lot 1 is merged into `develop` on the owner's decision, before the manual checks of the lot. Its findings land in the docs through a separate `docs/window-spike-findings` branch, which is merged.
 - A decision that `docs/specs.md` or `docs/design.md` does not settle is asked to the owner when the lot reaches it. The known ones are listed under each lot.
 
@@ -67,13 +67,15 @@ Done when: `docker compose --profile dev up --build --watch` writes `dist/dev/to
 
 Goal: settle the technical risks of specs section 11 before building the UI.
 
-- [ ] Borderless, transparent, always-on-top bubble without a taskbar entry, on Windows and on X11.
-- [ ] Drag, snap to the edge of the work area, multi-monitor coordinates.
-- [ ] Second viewport for the panel, anchored to the bubble, closed on focus loss.
-- [ ] Two-layer shadow and transparent margin: do clicks in the margin reach the window below on Windows and X11?
-- [ ] Renderer choice: glow or wgpu, on both targets.
-- [ ] System font loading: Segoe UI files on Windows, fontconfig on Linux.
-- [ ] Linux: X11 with and without a compositor, XWayland on GNOME and KDE.
+- [x] Borderless, transparent, always-on-top bubble without a taskbar entry, on Windows and on X11.
+- [x] Drag, snap to the edge of the work area, multi-monitor coordinates.
+- [x] Second viewport for the panel, anchored to the bubble, closed on focus loss.
+- [x] Two-layer shadow and transparent margin: do clicks in the margin reach the window below on Windows and X11?
+- [x] Renderer choice: glow or wgpu, on both targets.
+- [x] System font loading: Segoe UI files on Windows, fontconfig on Linux.
+- [x] Linux: X11 with and without a compositor, XWayland on GNOME and KDE.
+
+Decision taken at the end: wgpu, kept alone; the `glow` feature and the CI's per-renderer binaries are removed. It is recorded in `docs/specs.md`, sections 6.3, 7.5, 8 and 11.
 
 Done when: the findings are written in specs section 11 and `docs/design.md` (Elevation), through the `docs/window-spike-findings` branch.
 
