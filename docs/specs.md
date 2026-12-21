@@ -1,6 +1,6 @@
 # Bubble for Todoist: specifications
 
-Version 0.1 of the specification, written on 2026-12-15. It covers v1 of the application. Every decision below was made with the project owner; the section "Defaults to confirm" lists the few points set without an explicit decision.
+Version 0.1 of the specification, written on 2026-12-15. It covers v1 of the application. Every decision below was made with the project owner; the few defaults first set without an explicit decision (the Pending section of offline tasks, the hotkey overlay closing on focus loss, `Ctrl+Enter` in the description, task content logged at `debug` and `trace` only) were confirmed on 2026-12-21.
 
 ## 1. Overview
 
@@ -475,12 +475,3 @@ License: MIT OR Apache-2.0.
 - The Windows installer finds the single-instance pipe of any user: while another session runs the application, it asks to quit it all the same.
 - An all-users uninstall removes the autostart entry, and on request the data, of the user who runs it only: other users keep theirs. An administrator who elevates with another account's credentials installs and uninstalls with that account's per-user folders.
 - The name "Bubble for Todoist" and the README note avoid presenting the application as a Doist product; no Todoist logo is used.
-
-## 12. Defaults to confirm
-
-These points were set without an explicit decision and can be changed:
-
-- Tasks added offline appear in a Pending section at the top of the Today tab.
-- The hotkey overlay closes on focus loss, like the panel.
-- Keyboard: in the editor, `Ctrl+Enter` saves from the description, since `Enter` there inserts a line break.
-- Task content is logged only at `debug` and `trace` levels.
