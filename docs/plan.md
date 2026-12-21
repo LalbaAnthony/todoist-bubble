@@ -224,12 +224,14 @@ Done when: every setting works and survives a restart, on Windows and Linux.
 
 Goal: a `v*` tag produces a GitHub Release with every package.
 
-- [ ] `Dockerfile.prod`: `builder`, `package` and `artifacts` stages (specs, section 7.5).
-- [ ] `packaging/windows/` NSIS script: Start menu entry, uninstaller that removes the autostart entry.
-- [ ] `packaging/linux/` `.desktop` file and icon; cargo-deb metadata with dependencies.
-- [ ] Package names and `SHA256SUMS`.
-- [ ] `cliff.toml` and `CHANGELOG.md`.
-- [ ] `release.flow.yml`: checks, tag and version match, build, release notes, GitHub Release.
+- [x] `Dockerfile.prod`: `builder`, `package` and `artifacts` stages (specs, section 7.5).
+- [x] `packaging/windows/` NSIS script: Start menu entry, uninstaller that removes the autostart entry.
+- [x] `packaging/linux/` `.desktop` file and icon; cargo-deb metadata with dependencies.
+- [x] Package names and `SHA256SUMS`.
+- [x] `cliff.toml` and `CHANGELOG.md`.
+- [x] `release.flow.yml`: checks, tag and version match, build, release notes, GitHub Release.
+
+Decisions taken at the start: the packages built with the default renderer, wgpu, and the CI's per-renderer binaries kept until lot 1 settles it; the installer for the current user or, at an administrator's choice, for all users; its languages, Start menu entry, no desktop shortcut and finish page starting the application; the running application detected and the user asked to quit it, never closed by force; the uninstaller's unticked checkbox deleting the settings, cache, logs and token, the autostart entry removed in every case; the `.deb`'s maintainer and the installer's publisher; every commit type in the changelog; the version bumped to `0.1.0-rc.1` for the pre-release that tests the pipeline; and the icons: the packaged icon, light with a ring, embedded in the executable, and the window icon drawn in the theme's colors in place of eframe's default one. They are recorded in `docs/specs.md`, sections 4.13, 6.3, 7.3, 7.5, 8, 10 and 11, and in `docs/design.md`.
 
 Done when: the prod build writes every package to `dist/` locally, the `.deb` and the archive install on the Linux machine, and a pre-release tag produces a GitHub Release.
 
