@@ -153,6 +153,10 @@ Phosphor, through the `egui-phosphor` crate: the regular weight, and the fill we
 
 The application mark is our own: a rounded check with a small dot, in `on_accent` on an `accent` disc. It is the bubble, the tray icon and the window icon. It never resembles the Todoist logo.
 
+Window icon: the tray icon without its status dot, in the theme's colors, given to every window; the windows with a taskbar entry (first run, error, settings) show it in the taskbar and in Alt+Tab, and follow a theme change at once. The viewports get it at 64 px (`window_icon_size`), which X11 window managers scale; on Windows, both icon sizes are drawn again at each window's DPI.
+
+Packaged icon: the executable, the installer, the Start menu entry, the installed apps list and the Linux packages show an icon that cannot follow the theme. It is the mark in the light theme's `on_accent` on the light theme's `accent` disc, inside a ring in the dark theme's `accent` (`#E6E2DD`), so that it reads on light and dark backgrounds (owner decision on 2026-12-21). Its only source is `crates/app/assets/todoist-bubble.svg`, a 48-unit square: the ring is the full disc, 2 units wide, around a graphite disc of radius 22; the mark fills the 24-unit square at the center, as in the bubble. A test checks it against the mark's geometry and the color tokens.
+
 ## Components
 
 - Bubble: `accent` disc of 40, 52 or 64 px with the application mark at half its diameter (`bubble_mark_ratio`); badge on its top-right edge, `badge` with a 2 px ring in `surface` (`mark_ring_width`), `99+` above 99, 20, 22 or 24 px high for S, M and L (`badge_height_s`, `badge_height_m`, `badge_height_l`) with `space_3` side padding, sticking out 3 px from the disc's bounding square (`badge_offset`); status dot of 14 px (`status_dot_size`) at its bottom-right with the same ring, sticking out 1 px (`status_dot_offset`): `danger` while Todoist refuses the token, over `status_failed` when changes failed, over `status_offline`. Hover: pointing-hand cursor and `shadow_bubble_hover`, kept while dragged. Pressed: the disc darkened 4% toward black (`bubble_pressed_darken`).
