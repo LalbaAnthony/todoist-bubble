@@ -56,20 +56,20 @@ jobs:
           name: packages
           path: dist
 
-      # Pre-release tags are left out of the changelog's releases (cliff.toml), so `--latest` gives
-      # the changes since the last release; `--tag` names them after the pre-release. `--unreleased`
-      # would be empty: the tag already marks the last commit.
+      # The notes cover the changes since the last release, from its tag, the last one without a
+      # pre-release part, or from the first commit. git-cliff's `--latest` would stop at the
+      # previous tag, pre-release or not; within the range, pre-release tags are left out of the
+      # releases (cliff.toml) and `--tag` names the single section after this tag.
       - name: Write the release notes
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          if [[ "${TAG}" == *-* ]]; then
-            range=(--latest --tag "${TAG}")
-          else
-            range=(--latest)
+          range=()
+          if previous=$(git describe --tags --abbrev=0 --exclude '*-*' HEAD^ 2>/dev/null); then
+            range=("${previous}..HEAD")
           fi
           docker run --rm -v "${PWD}:/app" -w /app orhunp/git-cliff:2.14.2 \
-            "${range[@]}" --strip header --output RELEASE_NOTES.md
+            --tag "${TAG}" --strip header --output RELEASE_NOTES.md "${range[@]}"
 
       - name: Publish the release
         env:
