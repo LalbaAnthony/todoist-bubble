@@ -56,14 +56,15 @@ jobs:
           name: packages
           path: dist
 
-      # Pre-release tags are left out of the changelog's releases (cliff.toml): the notes of a
-      # pre-release are the changes since the last release.
+      # Pre-release tags are left out of the changelog's releases (cliff.toml), so `--latest` gives
+      # the changes since the last release; `--tag` names them after the pre-release. `--unreleased`
+      # would be empty: the tag already marks the last commit.
       - name: Write the release notes
         env:
           TAG: ${{ github.ref_name }}
         run: |
           if [[ "${TAG}" == *-* ]]; then
-            range=(--unreleased --tag "${TAG}")
+            range=(--latest --tag "${TAG}")
           else
             range=(--latest)
           fi
