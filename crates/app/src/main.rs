@@ -51,18 +51,9 @@ use std::time::Instant;
 
 use eframe::egui::{Vec2, ViewportBuilder};
 
-#[cfg(not(any(feature = "glow", feature = "wgpu")))]
-compile_error!("enable the `wgpu` or the `glow` feature");
-
-#[cfg(feature = "wgpu")]
+/// The renderer chosen by the window spike (docs/specs.md, section 11).
 const RENDERER: eframe::Renderer = eframe::Renderer::Wgpu;
-#[cfg(feature = "wgpu")]
 pub const RENDERER_NAME: &str = "wgpu";
-
-#[cfg(all(feature = "glow", not(feature = "wgpu")))]
-const RENDERER: eframe::Renderer = eframe::Renderer::Glow;
-#[cfg(all(feature = "glow", not(feature = "wgpu")))]
-pub const RENDERER_NAME: &str = "glow";
 
 fn main() -> ExitCode {
     let started = Instant::now();
@@ -135,13 +126,13 @@ fn run_spike(started: Instant, smoke: bool) -> eframe::Result {
 /// The renderer of the build, with the root viewport, its windows in `mode`. The root's icon is
 /// the one eframe gives the active window at first, and the one the other windows start with.
 pub fn native_options(viewport: ViewportBuilder, mode: theme::Mode) -> eframe::NativeOptions {
-    #[cfg_attr(not(all(windows, feature = "wgpu")), expect(unused_mut))]
+    #[cfg_attr(not(windows), expect(unused_mut))]
     let mut options = eframe::NativeOptions {
         renderer: RENDERER,
         viewport: viewport.with_icon(icon_art::window_icon(mode)),
         ..Default::default()
     };
-    #[cfg(all(windows, feature = "wgpu"))]
+    #[cfg(windows)]
     {
         options.wgpu_options.wgpu_setup = windows_wgpu_setup();
     }
@@ -152,7 +143,7 @@ pub fn native_options(viewport: ViewportBuilder, mode: theme::Mode) -> eframe::N
 /// panel viewport opened; GL froze too. DX12 through DirectComposition gives a transparent surface,
 /// once the window's GDI surface under it is painted black (see `platform::windows`).
 /// `WGPU_BACKEND` and `WGPU_DX12_PRESENTATION_SYSTEM` still override these defaults.
-#[cfg(all(windows, feature = "wgpu"))]
+#[cfg(windows)]
 fn windows_wgpu_setup() -> eframe::egui_wgpu::WgpuSetup {
     use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
     use eframe::wgpu::{Backends, Dx12SwapchainKind};

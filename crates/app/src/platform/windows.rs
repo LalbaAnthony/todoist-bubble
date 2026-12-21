@@ -7,20 +7,17 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
-#[cfg(feature = "wgpu")]
-use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError, WPARAM,
+};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_EXTENDED_FRAME_BOUNDS,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmGetWindowAttribute,
     DwmSetWindowAttribute,
 };
-#[cfg(feature = "wgpu")]
 use windows_sys::Win32::Graphics::Gdi::{
-    BLACK_BRUSH, GetStockObject, RDW_ERASE, RDW_ERASENOW, RDW_INVALIDATE, RedrawWindow,
-};
-use windows_sys::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+    BLACK_BRUSH, EnumDisplayMonitors, GetMonitorInfoW, GetStockObject, HDC, HMONITOR, MONITORINFO,
+    MONITORINFOEXW, RDW_ERASE, RDW_ERASENOW, RDW_INVALIDATE, RedrawWindow,
 };
 use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
@@ -33,18 +30,16 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIcon, EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos,
-    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL, IsWindowVisible, MONITORINFOF_PRIMARY,
-    SM_CXICON, SM_CXSMICON, SM_SWAPBUTTON, SPI_GETCLIENTAREAANIMATION, STYLESTRUCT,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SendMessageW, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WM_DPICHANGED,
-    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_SETICON, WM_STYLECHANGING,
-    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    CreateIcon, EnumWindows, GCLP_HBRBACKGROUND, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
+    GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL, IsWindowVisible,
+    MONITORINFOF_PRIMARY, SM_CXICON, SM_CXSMICON, SM_SWAPBUTTON, SPI_GETCLIENTAREAANIMATION,
+    STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SendMessageW, SetClassLongPtrW, SetWindowLongPtrW, SetWindowPos,
+    SystemParametersInfoW, WM_DPICHANGED, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT,
+    WM_SETICON, WM_STYLECHANGING, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
-#[cfg(feature = "wgpu")]
-use windows_sys::Win32::UI::WindowsAndMessaging::{GCLP_HBRBACKGROUND, SetClassLongPtrW};
 use windows_sys::core::BOOL;
 
 use super::GlobalPointer;
@@ -512,7 +507,6 @@ fn set_dwm_attribute(hwnd: HWND, attribute: i32, value: u32, done: &str) -> Stri
 
 /// Paints the window's GDI surface black, now and on every later erase, through the class brush:
 /// the class is winit's, shared by this process's windows only.
-#[cfg(feature = "wgpu")]
 fn paint_gdi_surface_black(hwnd: HWND) -> Option<String> {
     // SAFETY: plain calls on a window of this thread; a stock brush needs no cleanup.
     unsafe {
@@ -527,12 +521,6 @@ fn paint_gdi_surface_black(hwnd: HWND) -> Option<String> {
         }
     }
     Some("GDI surface painted black".to_owned())
-}
-
-/// glow draws into the GDI surface itself: nothing to paint.
-#[cfg(not(feature = "wgpu"))]
-fn paint_gdi_surface_black(_hwnd: HWND) -> Option<String> {
-    None
 }
 
 fn class_name(hwnd: HWND) -> String {

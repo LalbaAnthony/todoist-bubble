@@ -789,7 +789,6 @@ impl eframe::App for SpikeApp {
     }
 }
 
-#[cfg(feature = "wgpu")]
 fn renderer_info(frame: &eframe::Frame) -> String {
     match frame.wgpu_render_state() {
         Some(state) => {
@@ -800,24 +799,6 @@ fn renderer_info(frame: &eframe::Frame) -> String {
             )
         }
         None => "wgpu render state unavailable".to_owned(),
-    }
-}
-
-#[cfg(all(feature = "glow", not(feature = "wgpu")))]
-fn renderer_info(frame: &eframe::Frame) -> String {
-    use eframe::glow::HasContext as _;
-    match frame.gl() {
-        Some(gl) => {
-            // SAFETY: the GL context is current on the UI thread while `ui` runs.
-            let (renderer, version) = unsafe {
-                (
-                    gl.get_parameter_string(eframe::glow::RENDERER),
-                    gl.get_parameter_string(eframe::glow::VERSION),
-                )
-            };
-            format!("glow on {renderer}, OpenGL {version}")
-        }
-        None => "GL context unavailable".to_owned(),
     }
 }
 

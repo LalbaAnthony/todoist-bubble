@@ -11,12 +11,6 @@ publish.workspace = true
 name = "todoist-bubble"
 path = "src/main.rs"
 
-# Window spike: one build per renderer, compared on Windows and X11.
-[features]
-default = ["wgpu"]
-glow = ["eframe/glow"]
-wgpu = ["eframe/wgpu"]
-
 [dependencies]
 bubble-core = { path = "../core" }
 # Dates and times of the panel, in the account timezone (docs/specs.md, sections 4.5 and 4.13).
@@ -25,7 +19,8 @@ chrono-tz.workspace = true
 # OS light or dark setting, read once at startup (docs/specs.md, section 4.13). Its zbus already runs in the app through accesskit.
 dark-light = { version = "3.0.0", default-features = false }
 directories.workspace = true
-eframe.workspace = true
+# wgpu, the renderer chosen by the window spike (docs/specs.md, section 11).
+eframe = { workspace = true, features = ["wgpu"] }
 # The filled weight draws the p1 to p3 priority flags (docs/design.md, Icons).
 egui-phosphor = { version = "0.15.0", features = ["fill"] }
 fluent-bundle = "0.16.0"
@@ -83,8 +78,8 @@ zbus-secret-service-keyring-store.workspace = true
 # with the binary and the icons it puts in the target folder. $auto adds the libraries the binary
 # links, libc alone: winit, wgpu and fontique load the X11, EGL, Vulkan and fontconfig libraries at
 # run time, so those are listed (libxcb comes with libx11-6; the Wayland libraries are tried and
-# skipped). The glow renderer would also load libGL. The tray, the keyring, the portal and
-# accessibility need a D-Bus session bus; the keyring needs a Secret Service provider.
+# skipped). The tray, the keyring, the portal and accessibility need a D-Bus session bus; the
+# keyring needs a Secret Service provider.
 [package.metadata.deb]
 maintainer = "Anthony Lalba <anthony.lalba@proton.me>"
 copyright = "2026, Anthony Lalba"

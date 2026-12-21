@@ -13,7 +13,7 @@ publish = false
 chrono = { version = "0.4.46", default-features = false, features = ["std", "serde"] }
 chrono-tz = "0.10.4"
 directories = "6.0.0"
-# X11 only on Linux (docs/specs.md, section 3): no wayland feature. The renderer is picked by the app's features. links opens hyperlinks in the browser.
+# X11 only on Linux (docs/specs.md, section 3): no wayland feature. The app adds the wgpu renderer. links opens hyperlinks in the browser.
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "x11"] }
 # keyring 4 asks applications to depend on keyring-core and the stores they use (docs/specs.md, section 6.3).
 keyring-core = "1.1.0"

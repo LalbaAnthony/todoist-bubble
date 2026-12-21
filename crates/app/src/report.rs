@@ -12,7 +12,7 @@ use crate::geometry::Monitor;
 const FILE_NAME: &str = "window-spike-report.txt";
 
 /// Observations only a person can make. Each line is answered by hand in the pasted report.
-const OBSERVATIONS: [&str; 14] = [
+const OBSERVATIONS: [&str; 13] = [
     "The bubble shows a round disc with no square or black background around it",
     "The bubble has no taskbar entry (and no Alt+Tab entry)",
     "The bubble stays above other windows, also after clicking another window",
@@ -26,7 +26,6 @@ const OBSERVATIONS: [&str; 14] = [
     "Both shadows look soft, with no dark or square edge",
     "Clicks in the transparent margin around the bubble and the panel reach the window below",
     "The sample text uses the system UI font, regular and semibold",
-    "Compared with the other renderer build: same look, start time, smoothness",
 ];
 
 #[derive(Clone, Copy, Debug)]
