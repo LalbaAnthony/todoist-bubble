@@ -1,0 +1,77 @@
+# syntax=docker/dockerfile:1
+
+# Release build and packaging (docs/specs.md, section 7.5):
+#   docker buildx build -f Dockerfile.prod --target artifacts --output type=local,dest=dist .
+# No process runs from these images: the last stage holds the packages only (docs/specs.md, section 7.2).
+# The Rust version matches rust-toolchain.toml.
+
+FROM rust:1.100.1-slim-bookworm AS builder
+
+ARG CARGO_DEB_VERSION=3.8.0
+
+# The toolchain of Dockerfile.dev, NSIS, zip, the SVG renderer and icotool for the icons, and
+# dpkg-dev, whose dpkg-shlibdeps gives cargo-deb the shared libraries the binary links.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        pkg-config \
+        gcc-mingw-w64-x86-64 \
+        libx11-dev \
+        libxcursor-dev \
+        libxrandr-dev \
+        libxi-dev \
+        libxkbcommon-dev \
+        libgl-dev \
+        libegl-dev \
+        nsis \
+        zip \
+        librsvg2-bin \
+        icoutils \
+        dpkg-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# The pinned toolchain with its components and the Windows target.
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install && rustup show active-toolchain
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo install --locked cargo-deb --version "${CARGO_DEB_VERSION}"
+
+# Dependencies are fetched before the source is copied, so a source change keeps this layer.
+COPY Cargo.toml Cargo.lock ./
+COPY crates/todoist-api/Cargo.toml crates/todoist-api/
+COPY crates/core/Cargo.toml crates/core/
+COPY crates/app/Cargo.toml crates/app/
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    mkdir -p crates/todoist-api/src crates/core/src crates/app/src \
+    && touch crates/todoist-api/src/lib.rs crates/core/src/lib.rs crates/app/src/main.rs crates/app/build.rs \
+    && cargo fetch --locked \
+    && rm -rf crates
+
+COPY crates crates
+
+# Release builds of the GPU and UI crates take up to a gigabyte each: four jobs, the CPU count of
+# GitHub's runners, keep a 4 GB Docker VM on a many-core host from running out of memory.
+ENV CARGO_BUILD_JOBS=4
+
+# Both release builds; the binaries leave the target cache for the next stage.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/app/target \
+    cargo build --locked --release -p todoist-bubble --target x86_64-pc-windows-gnu \
+    && cargo build --locked --release -p todoist-bubble \
+    && mkdir -p /build/bin \
+    && cp target/x86_64-pc-windows-gnu/release/todoist-bubble.exe target/release/todoist-bubble /build/bin/
+
+FROM builder AS package
+
+# Packaging files come after the builds, so that changing them rebuilds no binary.
+COPY README.md LICENSE-MIT LICENSE-APACHE ./
+COPY packaging packaging
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    bash packaging/package.sh
+
+FROM scratch AS artifacts
+
+COPY --from=package /dist /

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Bubble for Todoist
+Comment=Unofficial desktop overlay for Todoist
+Comment[fr]=Surcouche de bureau non officielle pour Todoist
+Exec=todoist-bubble
+Icon=todoist-bubble
+Terminal=false
+Categories=Utility;
+Keywords=Todoist;tasks;to-do;
+Keywords[fr]=Todoist;tâches;
+StartupWMClass=todoist-bubble

@@ -78,3 +78,35 @@ x11rb = { version = "0.13.2", features = ["randr"] }
 # GNOME's animation setting through the XDG desktop portal; the same zbus as dark-light's.
 zbus = "5.19.0"
 zbus-secret-service-keyring-store.workspace = true
+
+# The Debian package (docs/specs.md, section 7.5; lot 10 decisions), built by packaging/package.sh
+# with the binary and the icons it puts in the target folder. $auto adds the libraries the binary
+# links, libc alone: winit, wgpu and fontique load the X11, EGL, Vulkan and fontconfig libraries at
+# run time, so those are listed (libxcb comes with libx11-6; the Wayland libraries are tried and
+# skipped). The glow renderer would also load libGL. The tray, the keyring, the portal and
+# accessibility need a D-Bus session bus; the keyring needs a Secret Service provider.
+[package.metadata.deb]
+maintainer = "Anthony Lalba <anthony.lalba@proton.me>"
+copyright = "2026, Anthony Lalba"
+extended-description = """\
+An unofficial desktop overlay for Todoist on Windows and Linux: a floating bubble with the count \
+of due tasks, a compact Today and Upcoming panel, a tray icon, a global quick-add hotkey and full \
+offline support. It is not affiliated with, endorsed by or sponsored by Doist."""
+section = "utils"
+priority = "optional"
+revision = ""
+depends = "$auto, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libegl1, libfontconfig1, default-dbus-session-bus | dbus-session-bus"
+recommends = "gnome-keyring | kwalletmanager | keepassxc, libvulkan1"
+assets = [
+    ["target/release/todoist-bubble", "usr/bin/", "755"],
+    ["../../packaging/linux/todoist-bubble.desktop", "usr/share/applications/", "644"],
+    ["assets/todoist-bubble.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["target/release/icons/16x16.png", "usr/share/icons/hicolor/16x16/apps/todoist-bubble.png", "644"],
+    ["target/release/icons/24x24.png", "usr/share/icons/hicolor/24x24/apps/todoist-bubble.png", "644"],
+    ["target/release/icons/32x32.png", "usr/share/icons/hicolor/32x32/apps/todoist-bubble.png", "644"],
+    ["target/release/icons/48x48.png", "usr/share/icons/hicolor/48x48/apps/todoist-bubble.png", "644"],
+    ["target/release/icons/64x64.png", "usr/share/icons/hicolor/64x64/apps/todoist-bubble.png", "644"],
+    ["target/release/icons/128x128.png", "usr/share/icons/hicolor/128x128/apps/todoist-bubble.png", "644"],
+    ["target/release/icons/256x256.png", "usr/share/icons/hicolor/256x256/apps/todoist-bubble.png", "644"],
+    ["../../README.md", "usr/share/doc/todoist-bubble/", "644"],
+]
