@@ -15,6 +15,7 @@ use tracing::{debug, error, info, warn};
 use crate::autostart;
 use crate::hotkey::Hotkey;
 use crate::i18n::{self, I18n, Locale};
+use crate::icon_art;
 use crate::logging;
 use crate::overlay::Overlay;
 use crate::platform::Platform;
@@ -259,10 +260,12 @@ impl SettingsHost {
             self.builder = None;
             return;
         };
+        // The icon follows a theme change made in the window.
         let builder = self
             .builder
             .get_or_insert_with(|| window.viewport_builder(i18n, platform.as_ref().ok()))
-            .clone();
+            .clone()
+            .with_icon(icon_art::window_icon(theme::current_mode(ctx)));
         drop(shared);
         let shared = Arc::clone(&self.shared);
         ctx.show_viewport_deferred(settings_id(), builder, move |ui, _class| {

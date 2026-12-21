@@ -77,7 +77,7 @@ pub fn run() -> Result<(), String> {
     let size = BubbleSize::M;
     let result = eframe::run_native(
         TITLE,
-        crate::native_options(overlay::root_builder(size)),
+        crate::native_options(overlay::root_builder(size), mode),
         Box::new(move |creation_context| {
             creation_context
                 .egui_ctx

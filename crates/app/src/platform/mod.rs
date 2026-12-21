@@ -48,6 +48,16 @@ pub fn animations_enabled() -> bool {
     }
 }
 
+/// The theme the window icons are drawn in (docs/design.md, Icons). On Windows, winit sets only
+/// the small icon, from the viewport builder's image: the subclass of each window draws both
+/// sizes at its DPI in these colors instead. X11 takes the viewport builder's image.
+pub fn set_icon_mode(mode: crate::theme::Mode) {
+    #[cfg(windows)]
+    windows::set_icon_mode(mode);
+    #[cfg(target_os = "linux")]
+    let _ = mode;
+}
+
 /// The side of the tray icon in pixels: the notification area's small icon size at the system scale on
 /// Windows; on Linux the StatusNotifierItem host scales the icon, given large enough.
 pub fn tray_icon_size() -> u32 {

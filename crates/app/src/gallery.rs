@@ -68,7 +68,7 @@ pub fn run(started: Instant) -> eframe::Result {
         .with_inner_size([1120.0, 720.0]);
     eframe::run_native(
         TITLE,
-        crate::native_options(viewport),
+        crate::native_options(viewport, mode),
         Box::new(move |creation_context| {
             creation_context
                 .egui_ctx

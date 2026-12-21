@@ -51,6 +51,11 @@ auto-launch = "0.6.1"
 # The language identifiers fluent-bundle takes.
 unic-langid = "0.9.6"
 
+[build-dependencies]
+# Draws the packaged SVG icon for the Windows executable's icon resource (build.rs), without system
+# tools: only mingw-w64's windres, already in the toolchain images.
+resvg = { version = "0.51.0", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store.workspace = true
 windows-sys = { version = "0.61.2", features = [

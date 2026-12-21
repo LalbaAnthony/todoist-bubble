@@ -412,6 +412,9 @@ pub const TRAY_STATUS_DOT_SIZE: f32 = 7.0;
 pub const TRAY_STATUS_RING_WIDTH: f32 = 1.0;
 /// The application mark is this fraction of the tray icon's disc.
 pub const TRAY_MARK_RATIO: f32 = BUBBLE_MARK_RATIO;
+/// The window icon given to the viewport builders, in pixels: X11 window managers scale it; on
+/// Windows both icon sizes are drawn again at each window's DPI.
+pub const WINDOW_ICON_SIZE: u32 = 64;
 /// Width of the first-run and error windows' visible frame (docs/specs.md, section 4.11).
 pub const DIALOG_WIDTH: f32 = 420.0;
 pub const DIALOG_PADDING: f32 = SPACE_10;
@@ -458,9 +461,18 @@ pub fn apply(ctx: &egui::Context, mode: Mode) {
     set_mode(ctx, mode);
 }
 
-/// Switches every window to `mode`.
+/// Switches every window to `mode`, their icons included.
 pub fn set_mode(ctx: &egui::Context, mode: Mode) {
     ctx.set_theme(mode.egui());
+    crate::platform::set_icon_mode(mode);
+}
+
+/// The mode the windows are drawn in.
+pub fn current_mode(ctx: &egui::Context) -> Mode {
+    match ctx.theme() {
+        egui::Theme::Light => Mode::Light,
+        egui::Theme::Dark => Mode::Dark,
+    }
 }
 
 /// egui's own widgets, scroll bars, selections and tooltips in the tokens.

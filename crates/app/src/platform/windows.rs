@@ -3,6 +3,8 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 #[cfg(feature = "wgpu")]
@@ -23,22 +25,23 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::HiDpi::{
-    GetAwarenessFromDpiAwarenessContext, GetDpiForMonitor, GetDpiForSystem, GetSystemMetricsForDpi,
-    GetThreadDpiAwarenessContext, MDT_EFFECTIVE_DPI,
+    GetAwarenessFromDpiAwarenessContext, GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow,
+    GetSystemMetricsForDpi, GetThreadDpiAwarenessContext, MDT_EFFECTIVE_DPI,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_LWIN, VK_RBUTTON, VK_RWIN,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IsWindowVisible, MONITORINFOF_PRIMARY, SM_CXSMICON, SM_SWAPBUTTON, SPI_GETCLIENTAREAANIMATION,
-    STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-    SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WM_NCACTIVATE,
-    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_STYLECHANGING, WS_CAPTION, WS_EX_APPWINDOW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT,
+    CreateIcon, EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL, IsWindowVisible, MONITORINFOF_PRIMARY,
+    SM_CXICON, SM_CXSMICON, SM_SWAPBUTTON, SPI_GETCLIENTAREAANIMATION, STYLESTRUCT,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SendMessageW, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WM_DPICHANGED,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_SETICON, WM_STYLECHANGING,
+    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 #[cfg(feature = "wgpu")]
 use windows_sys::Win32::UI::WindowsAndMessaging::{GCLP_HBRBACKGROUND, SetClassLongPtrW};
@@ -46,6 +49,8 @@ use windows_sys::core::BOOL;
 
 use super::GlobalPointer;
 use crate::geometry::{Monitor, PhysRect};
+use crate::icon_art;
+use crate::theme::Mode;
 
 /// The desktop and the taskbars: as the foreground window, they never hide the bubble.
 const SHELL_WINDOW_CLASSES: [&str; 4] = [
@@ -84,6 +89,115 @@ pub fn small_icon_size() -> u32 {
         .ok()
         .filter(|size| *size > 0)
         .unwrap_or(16)
+}
+
+/// The theme of the window icons, 1 for light and 2 for dark; 0 until a theme is applied, while
+/// winit's icon stays.
+static ICON_MODE: AtomicU8 = AtomicU8::new(0);
+/// The window icons drawn so far, by theme and side in pixels, as `HICON` values. A window keeps
+/// using the icon it was given, so they live as long as the process: a few per theme and DPI.
+static ICONS: Mutex<Vec<(Mode, i32, usize)>> = Mutex::new(Vec::new());
+
+pub fn set_icon_mode(mode: Mode) {
+    let value = match mode {
+        Mode::Light => 1,
+        Mode::Dark => 2,
+    };
+    ICON_MODE.store(value, Ordering::Relaxed);
+}
+
+fn icon_mode() -> Option<Mode> {
+    match ICON_MODE.load(Ordering::Relaxed) {
+        1 => Some(Mode::Light),
+        2 => Some(Mode::Dark),
+        _ => None,
+    }
+}
+
+/// The window icon of `mode`, `size` pixels square, drawn on first use.
+fn icon_handle(mode: Mode, size: i32) -> Option<HICON> {
+    let mut icons = ICONS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, _, handle)) = icons
+        .iter()
+        .find(|(icon_mode, side, _)| *icon_mode == mode && *side == size)
+    {
+        return Some(*handle as HICON);
+    }
+    let side = u32::try_from(size).ok().filter(|side| *side > 0)?;
+    let pixels = icon_art::window_pixels(mode, side);
+    // CreateIcon takes 32-bit pixels in BGRA order with straight alpha. The AND mask, one bit per
+    // pixel in rows of whole 16-bit words, is unused when the pixels have an alpha channel.
+    let bgra: Vec<u8> = pixels
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[red, green, blue, alpha]| [blue, green, red, alpha])
+        .collect();
+    let mask = vec![0u8; side.div_ceil(16) as usize * 2 * side as usize];
+    // SAFETY: both buffers hold a `size`-pixel square, at 32 and 1 bits per pixel.
+    let handle = unsafe {
+        CreateIcon(
+            std::ptr::null_mut(),
+            size,
+            size,
+            1,
+            32,
+            mask.as_ptr(),
+            bgra.as_ptr(),
+        )
+    };
+    if handle.is_null() {
+        tracing::warn!(
+            "cannot create a {size} px window icon: {}",
+            io::Error::last_os_error()
+        );
+        return None;
+    }
+    icons.push((mode, size, handle as usize));
+    Some(handle)
+}
+
+/// The DPI of the window, or of the system when the window gives none.
+fn window_dpi(hwnd: HWND) -> u32 {
+    // SAFETY: plain query calls without pointers.
+    match unsafe { GetDpiForWindow(hwnd) } {
+        0 => unsafe { GetDpiForSystem() },
+        dpi => dpi,
+    }
+}
+
+/// Gives the window both icons of `mode`, drawn at its DPI: the large one shows in the taskbar
+/// and in Alt+Tab. Runs in the window's subclass procedure, the only place `DefSubclassProc`
+/// works.
+///
+/// # Safety
+///
+/// Called from [`keep_frame_off`] only, for the window it runs for.
+unsafe fn set_icons(hwnd: HWND, mode: Mode) {
+    let dpi = window_dpi(hwnd);
+    for (kind, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+        // SAFETY: plain query call without pointers.
+        let size = unsafe { GetSystemMetricsForDpi(metric, dpi) };
+        if let Some(icon) = icon_handle(mode, size) {
+            // SAFETY: the icon lives as long as the process; the caller runs in the subclass
+            // procedure of `hwnd`.
+            unsafe { DefSubclassProc(hwnd, WM_SETICON, kind as WPARAM, icon as LPARAM) };
+        }
+    }
+}
+
+/// Draws the icons of a window that has just been given [`keep_frame_off`]: any `WM_SETICON`
+/// makes it set both icons in the current theme. The small icon is sent, so that the window gets
+/// at least that one if the subclass is missing.
+fn draw_icons(hwnd: HWND) -> Option<String> {
+    let mode = icon_mode()?;
+    // SAFETY: plain query call without pointers.
+    let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, window_dpi(hwnd)) };
+    let icon = icon_handle(mode, size)?;
+    // SAFETY: a window of this thread; the icon lives as long as the process.
+    unsafe { SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, icon as LPARAM) };
+    Some(format!("{mode:?} icons"))
 }
 
 /// The class winit registers for its windows: the bubble and the panel.
@@ -230,6 +344,7 @@ impl Platform {
             ]
             .into_iter()
             .chain(paint_gdi_surface_black(hwnd))
+            .chain(draw_icons(hwnd))
             .collect();
             self.fixed_windows.borrow_mut().insert(hwnd as usize);
             lines.push(format!("window {hwnd:?}: {}", actions.join(", ")));
@@ -348,6 +463,24 @@ unsafe extern "system" fn keep_frame_off(
         }
         // winit's windows have no non-client area: nothing to paint there.
         WM_NCPAINT => return 0,
+        // winit sets only the small icon, from the viewport builder's image, which Windows would
+        // scale: both icons are drawn at the window's DPI in the current theme instead.
+        WM_SETICON => {
+            if let Some(mode) = icon_mode() {
+                // SAFETY: this is the subclass procedure of `hwnd`.
+                unsafe { set_icons(hwnd, mode) };
+                return 0;
+            }
+        }
+        WM_DPICHANGED => {
+            // SAFETY: forwards the message to the next procedure of the window.
+            let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+            if let Some(mode) = icon_mode() {
+                // SAFETY: this is the subclass procedure of `hwnd`.
+                unsafe { set_icons(hwnd, mode) };
+            }
+            return result;
+        }
         WM_NCDESTROY => {
             // SAFETY: removes this procedure from the window it was set on.
             unsafe { RemoveWindowSubclass(hwnd, Some(keep_frame_off), FRAME_SUBCLASS_ID) };

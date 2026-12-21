@@ -1,12 +1,17 @@
-//! The tray icon drawn into pixels by the app (docs/design.md, Components): the bubble's disc and
-//! mark, from the same geometry as `bubble`, and the status dot in its bottom-right corner, cut out
-//! of the disc by a transparent ring. Edges are anti-aliased from the distance of each pixel's
-//! center to the shape.
+//! The tray and window icons drawn into pixels by the app (docs/design.md, Icons and Components):
+//! the bubble's disc and mark, from the same geometry as `bubble`, and for the tray the status dot
+//! in its bottom-right corner, cut out of the disc by a transparent ring. Edges are anti-aliased
+//! from the distance of each pixel's center to the shape.
 
-use eframe::egui::Color32;
+use std::sync::{Arc, OnceLock};
+
+use eframe::egui::{Color32, IconData};
 
 use crate::bubble::{MARK_BOX, MARK_CHECK, MARK_DOT, MARK_DOT_RADIUS, MARK_STROKE};
-use crate::theme::{TRAY_ICON_SIZE, TRAY_MARK_RATIO, TRAY_STATUS_DOT_SIZE, TRAY_STATUS_RING_WIDTH};
+use crate::theme::{
+    Mode, TRAY_ICON_SIZE, TRAY_MARK_RATIO, TRAY_STATUS_DOT_SIZE, TRAY_STATUS_RING_WIDTH,
+    WINDOW_ICON_SIZE,
+};
 
 /// The colors of one icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +95,40 @@ pub fn tray_icon(size: u32, colors: &IconColors) -> Pixels {
         }
     }
     Pixels { size, rgba }
+}
+
+/// The window icon, `size` pixels square: the tray icon without a status dot, in the colors of
+/// `mode`.
+pub fn window_pixels(mode: Mode, size: u32) -> Pixels {
+    let color = &mode.tokens().color;
+    tray_icon(
+        size,
+        &IconColors {
+            disc: color.accent,
+            mark: color.on_accent,
+            status: None,
+        },
+    )
+}
+
+/// The window icon given to the viewport builders, drawn once per theme: egui compares icons by
+/// pointer, so a builder given the same `Arc` again changes nothing, and a theme change sends the
+/// new icon.
+pub fn window_icon(mode: Mode) -> Arc<IconData> {
+    static LIGHT: OnceLock<Arc<IconData>> = OnceLock::new();
+    static DARK: OnceLock<Arc<IconData>> = OnceLock::new();
+    let cell = match mode {
+        Mode::Light => &LIGHT,
+        Mode::Dark => &DARK,
+    };
+    Arc::clone(cell.get_or_init(|| {
+        let pixels = window_pixels(mode, WINDOW_ICON_SIZE);
+        Arc::new(IconData {
+            rgba: pixels.rgba,
+            width: pixels.size,
+            height: pixels.size,
+        })
+    }))
 }
 
 /// How much of a pixel a shape covers, from the signed distance of the pixel's center to the
@@ -199,5 +238,62 @@ mod tests {
             .find(|alpha| *alpha > 0)
             .expect("the disc crosses the middle row");
         assert!(edge < 255, "the first pixel of the edge is partly covered");
+    }
+
+    #[test]
+    fn the_window_icon_is_the_disc_and_mark_in_the_theme_colors() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let color = &mode.tokens().color;
+            let icon = window_pixels(mode, 32);
+            assert_eq!(icon.at(16, 2), color.accent, "{mode:?} disc");
+            assert_eq!(icon.at(0, 0).a(), 0, "{mode:?} corner");
+            assert_eq!(icon.at(24, 24), color.accent, "{mode:?}: no status dot");
+        }
+    }
+
+    #[test]
+    fn the_window_icon_is_drawn_once_per_theme() {
+        let light = window_icon(Mode::Light);
+        assert!(Arc::ptr_eq(&light, &window_icon(Mode::Light)));
+        assert!(!Arc::ptr_eq(&light, &window_icon(Mode::Dark)));
+        assert_eq!(light.width, WINDOW_ICON_SIZE);
+        assert_eq!(
+            light.rgba.len(),
+            (WINDOW_ICON_SIZE * WINDOW_ICON_SIZE * 4) as usize
+        );
+    }
+
+    /// The packaged icon (`assets/todoist-bubble.svg`, docs/design.md, Icons) is drawn by hand from
+    /// the mark's geometry: it must follow a change of the geometry or of the colors.
+    #[test]
+    fn the_packaged_icon_follows_the_mark_and_the_light_theme() {
+        let svg = include_str!("../assets/todoist-bubble.svg");
+        let hex = |color: Color32| format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b());
+        let light = &Mode::Light.tokens().color;
+        let dark = &Mode::Dark.tokens().color;
+        let side = MARK_BOX / TRAY_MARK_RATIO;
+        let offset = (side - MARK_BOX) / 2.0;
+        let points: Vec<String> = MARK_CHECK.iter().map(|[x, y]| format!("{x},{y}")).collect();
+        let [dot_x, dot_y] = MARK_DOT;
+        let expected = [
+            format!("viewBox=\"0 0 {side} {side}\""),
+            format!(
+                "<circle cx=\"{}\" cy=\"{}\" r=\"{}\"",
+                side / 2.0,
+                side / 2.0,
+                side / 2.0
+            ),
+            format!("fill=\"{}\"", hex(dark.accent)),
+            format!("fill=\"{}\"", hex(light.accent)),
+            format!("translate({offset} {offset})"),
+            format!("stroke=\"{}\"", hex(light.on_accent)),
+            format!("stroke-width=\"{MARK_STROKE}\""),
+            format!("points=\"{}\"", points.join(" ")),
+            format!("<circle cx=\"{dot_x}\" cy=\"{dot_y}\" r=\"{MARK_DOT_RADIUS}\""),
+            format!("fill=\"{}\"", hex(light.on_accent)),
+        ];
+        for part in expected {
+            assert!(svg.contains(&part), "the packaged icon lacks {part}");
+        }
     }
 }

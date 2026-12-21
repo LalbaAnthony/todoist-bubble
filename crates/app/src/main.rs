@@ -116,7 +116,7 @@ fn run_spike(started: Instant, smoke: bool) -> eframe::Result {
         .with_resizable(false);
     eframe::run_native(
         "Bubble for Todoist window spike",
-        native_options(viewport),
+        native_options(viewport, mode),
         Box::new(move |creation_context| {
             creation_context
                 .egui_ctx
@@ -132,12 +132,13 @@ fn run_spike(started: Instant, smoke: bool) -> eframe::Result {
     )
 }
 
-/// The renderer of the build, with the root viewport.
-pub fn native_options(viewport: ViewportBuilder) -> eframe::NativeOptions {
+/// The renderer of the build, with the root viewport, its windows in `mode`. The root's icon is
+/// the one eframe gives the active window at first, and the one the other windows start with.
+pub fn native_options(viewport: ViewportBuilder, mode: theme::Mode) -> eframe::NativeOptions {
     #[cfg_attr(not(all(windows, feature = "wgpu")), expect(unused_mut))]
     let mut options = eframe::NativeOptions {
         renderer: RENDERER,
-        viewport,
+        viewport: viewport.with_icon(icon_art::window_icon(mode)),
         ..Default::default()
     };
     #[cfg(all(windows, feature = "wgpu"))]

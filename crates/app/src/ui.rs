@@ -17,6 +17,7 @@ use crate::dialog::{Action, Content, Dialog, ErrorText, SignInForm};
 use crate::fonts;
 use crate::hotkey::Hotkey;
 use crate::i18n::{self, I18n, Locale};
+use crate::icon_art;
 use crate::overlay::{self, Overlay, Request};
 use crate::platform::{self, Platform};
 use crate::settings_host::{Followup, SettingsHost};
@@ -98,7 +99,7 @@ pub fn run(
     let root = overlay::root_builder(bubble.size);
     eframe::run_native(
         APP_NAME,
-        crate::native_options(root),
+        crate::native_options(root, look.mode),
         Box::new(move |creation_context| {
             setup_context(
                 &creation_context.egui_ctx,
@@ -136,7 +137,7 @@ pub fn run_error(text: ErrorText, look: Look) -> eframe::Result {
     let root = dialog.viewport_builder(platform.as_ref().ok());
     eframe::run_native(
         APP_NAME,
-        crate::native_options(root),
+        crate::native_options(root, look.mode),
         Box::new(move |creation_context| {
             setup_context(
                 &creation_context.egui_ctx,
@@ -529,10 +530,12 @@ impl RuntimeApp {
             self.dialog_builder = None;
             return;
         };
+        // The icon follows a theme change made in the settings meanwhile.
         let builder = self
             .dialog_builder
             .get_or_insert_with(|| dialog.viewport_builder(platform.as_ref().ok()))
-            .clone();
+            .clone()
+            .with_icon(icon_art::window_icon(theme::current_mode(ctx)));
         drop(state);
         let state = Arc::clone(&self.dialog);
         ctx.show_viewport_deferred(dialog_id(), builder, move |ui, _class| {
