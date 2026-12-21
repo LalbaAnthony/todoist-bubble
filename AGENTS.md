@@ -14,12 +14,17 @@ Rust is not installed on the host: every command runs in Docker. A one-off comma
 - Format: `docker compose --profile dev run --rm -v .:/app app-dev cargo fmt --all`.
 - Update `Cargo.lock` after changing a dependency or the workspace version: `docker compose --profile dev run --rm -v .:/app app-dev cargo update --workspace`. Every build runs with `--locked`, so the dev loop and CI fail until `Cargo.lock` is updated.
 - Lint the workflows: `docker run --rm -v .:/repo -w /repo rhysd/actionlint:1.7.12`.
+- Release packages and `SHA256SUMS` into `dist/`: `docker buildx build -f Dockerfile.prod --target artifacts --output type=local,dest=dist .`. The first run takes a long time: two release builds, kept in BuildKit cache mounts afterwards.
+- Changelog, at release time: `docker run --rm -v .:/app -w /app orhunp/git-cliff:2.14.2 --tag vX.Y.Z --output CHANGELOG.md`; the release procedure is in `docs/specs.md`, section 8.
 
 ## Structure
 
 - `crates/todoist-api` (library `todoist-api`), `crates/core` (library `bubble-core`), `crates/app` (binary `todoist-bubble`): the Cargo workspace, described in `docs/specs.md`, section 6.1.
+- `crates/app/assets/todoist-bubble.svg`: the packaged icon, the source of the executable's icon resource (`crates/app/build.rs`) and of the packages' icons.
 - `docker/dev-watch.sh`: the dev loop run by the `app-dev` service.
-- `.github/workflows/`: `ci.flow.yml`, which includes `checks.inc.yml`.
+- `Dockerfile.prod` and `packaging/`: the release build; `packaging/package.sh` writes the packages, from the NSIS script in `packaging/windows/`, the `.desktop` file in `packaging/linux/` and the cargo-deb metadata of `crates/app/Cargo.toml`.
+- `.github/workflows/`: `ci.flow.yml` and `release.flow.yml`, which include `checks.inc.yml` and `build.inc.yml`.
+- `cliff.toml`: the git-cliff configuration of `CHANGELOG.md` and the release notes.
 - `docs/specs.md`: the v1 specification, the source of truth for scope, UX, Todoist integration, architecture, Docker, CI and testing.
 - `docs/design.md`: the visual design: color, type, spacing, radius, elevation and motion tokens, icons and component styles.
 - `docs/plan.md`: the delivery plan: lots, their branches, tasks and done criteria, with the progress checklist.
