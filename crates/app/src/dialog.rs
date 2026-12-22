@@ -544,7 +544,14 @@ fn sign_in_ui(
         Msg::SignInConnect
     });
     let clicked = ui.add_enabled(ready, Button::primary(label)).clicked();
-    (ready && (clicked || submitted)).then(|| Action::Connect(ApiToken::new(token)))
+    let action = (ready && (clicked || submitted)).then(|| Action::Connect(ApiToken::new(token)));
+
+    ui.add_space(SPACE_8);
+    widgets::credit(
+        ui,
+        &i18n.text_with(Msg::SignInCredit, &[("name", widgets::AUTHOR_NAME)]),
+    );
+    action
 }
 
 fn error_ui(ui: &mut egui::Ui, text: &ErrorText, i18n: &I18n) -> Option<Action> {

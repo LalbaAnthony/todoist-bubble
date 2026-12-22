@@ -407,6 +407,12 @@ impl Gallery {
                 &self.i18n.text(Msg::SignInLink),
                 crate::dialog::INTEGRATIONS_URL,
             );
+            widgets::credit(
+                ui,
+                &self
+                    .i18n
+                    .text_with(Msg::SignInCredit, &[("name", widgets::AUTHOR_NAME)]),
+            );
             widgets::field_label(ui, &self.i18n.text(Msg::SignInTokenLabel));
             widgets::error_line(ui, &self.i18n.text(Msg::SignInRefused));
             widgets::detail(

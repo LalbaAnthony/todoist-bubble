@@ -1,6 +1,6 @@
 //! The shared widgets of docs/design.md, Components: buttons, text buttons, field, hotkey recorder,
-//! switch, segmented control, dropdown, window close button, link and the text styles of the
-//! windows. They draw with the
+//! switch, segmented control, dropdown, window close button, link, credit line and the text styles
+//! of the windows. They draw with the
 //! tokens of `theme` only, in the theme of the `Ui` they are added to.
 //!
 //! Each control has a `paint_*` function that takes its state explicitly, so that the gallery can
@@ -9,10 +9,16 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Align2, AsIdSalt, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Frame, Galley,
-    IdSalt, Label, Margin, OpenUrl, Painter, Popup, Pos2, Rect, Response, Role, Sense, Shape,
-    Stroke, StrokeKind, TextEdit, Ui, Vec2, Widget, WidgetInfo, epaint::RectShape,
+    self, Align, Align2, AsIdSalt, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Frame,
+    Galley, IdSalt, Label, Layout, Margin, OpenUrl, Painter, Popup, Pos2, Rect, Response, RichText,
+    Role, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2, Widget, WidgetInfo,
+    epaint::RectShape,
 };
+
+/// The application's author, named in the credit line.
+pub const AUTHOR_NAME: &str = "Anthony Lalba";
+/// Where the author's name in the credit line leads.
+pub const AUTHOR_URL: &str = "https://anthonylalba.com/";
 
 use crate::fonts;
 use crate::theme::{
@@ -913,12 +919,46 @@ pub fn paint_close_button(ui: &Ui, rect: Rect, state: State) {
 
 /// A link: `text` color, always underlined, pointer cursor. Opens `url` in the browser.
 pub fn link(ui: &mut Ui, text: &str, url: &str) -> Response {
+    let color = Tokens::of(ui).color.text;
+    styled_link(ui, TYPE_CONTROL.rich(text, color), text, url)
+}
+
+/// The credit line (docs/specs.md, sections 4.9 and 4.11): `text`, a message holding
+/// `AUTHOR_NAME`, in `type_meta` and `text_muted`, the name a link to `AUTHOR_URL` in the same
+/// type and color. The catalogs' test keeps the name in every credit message; a text without it
+/// shows whole, without a link.
+pub fn credit(ui: &mut Ui, text: &str) {
+    let color = Tokens::of(ui).color.text_muted;
+    let Some((before, after)) = text.split_once(AUTHOR_NAME) else {
+        ui.add(Label::new(TYPE_META.rich(text, color)).wrap());
+        return;
+    };
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), 0.0),
+        Layout::left_to_right(Align::Min).with_main_wrap(true),
+        |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            if !before.is_empty() {
+                ui.add(Label::new(TYPE_META.rich(before, color)));
+            }
+            styled_link(
+                ui,
+                TYPE_META.rich(AUTHOR_NAME, color),
+                AUTHOR_NAME,
+                AUTHOR_URL,
+            );
+            if !after.is_empty() {
+                ui.add(Label::new(TYPE_META.rich(after, color)));
+            }
+        },
+    );
+}
+
+/// `rich`, underlined, with a pointer cursor and the link role; opens `url` in the browser.
+fn styled_link(ui: &mut Ui, rich: RichText, text: &str, url: &str) -> Response {
     let tokens = Tokens::of(ui);
     let response = ui
-        .add(
-            Label::new(TYPE_CONTROL.rich(text, tokens.color.text).underline())
-                .sense(Sense::click()),
-        )
+        .add(Label::new(rich.underline()).sense(Sense::click()))
         .on_hover_cursor(CursorIcon::PointingHand);
     response.widget_info(|| WidgetInfo::labeled(Role::Link, ui.is_enabled(), text));
     if response.has_focus() {

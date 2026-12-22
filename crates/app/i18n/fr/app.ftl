@@ -20,6 +20,8 @@ sign-in-refused = Todoist a refusé ce jeton. Vérifiez que vous l'avez copié e
 sign-in-unreachable = Impossible de joindre Todoist. Vérifiez votre connexion et réessayez.
 # $error : l'erreur, en anglais.
 sign-in-failed = La connexion a échoué : { $error }
+# Sous Se connecter. $name : le nom de l'auteur, affiché en lien.
+sign-in-credit = Fait par { $name }
 
 ## Fenêtres d'erreur
 
@@ -262,3 +264,4 @@ settings-sign-out-lost = { $count ->
 settings-sign-out-cache = Le cache local sera effacé.
 settings-cancel = Annuler
 settings-sign-out-failed = Impossible de supprimer le jeton du trousseau : { $error }
+settings-about = Bubble for Todoist { $version } · Fait par { $name }

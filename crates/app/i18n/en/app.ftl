@@ -20,6 +20,8 @@ sign-in-refused = Todoist refused this token. Check that you copied all of it.
 sign-in-unreachable = Cannot reach Todoist. Check your connection and try again.
 # $error: the error, in English.
 sign-in-failed = Sign-in failed: { $error }
+# Under Connect. $name: the author's name, drawn as a link.
+sign-in-credit = Made by { $name }
 
 ## Error windows
 
@@ -266,3 +268,5 @@ settings-sign-out-lost = { $count ->
 settings-sign-out-cache = The local cache will be cleared.
 settings-cancel = Cancel
 settings-sign-out-failed = Cannot delete the token from the keyring: { $error }
+# Under the settings. $version: the application's version; $name: the author's name, drawn as a link.
+settings-about = Bubble for Todoist { $version } · Made by { $name }

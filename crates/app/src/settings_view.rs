@@ -385,6 +385,18 @@ fn content(
             actions.push(SettingsAction::OpenLogs);
         }
     }
+
+    ui.add_space(SPACE_8);
+    widgets::credit(
+        ui,
+        &i18n.text_with(
+            Msg::SettingsAbout,
+            &[
+                ("version", env!("CARGO_PKG_VERSION")),
+                ("name", widgets::AUTHOR_NAME),
+            ],
+        ),
+    );
     recorder
 }
 

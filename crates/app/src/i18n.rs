@@ -74,6 +74,8 @@ pub enum Msg {
     SignInUnreachable,
     /// Takes `error`.
     SignInFailed,
+    /// Takes `name`.
+    SignInCredit,
     ErrorKeyringHeading,
     ErrorKeyringWindows,
     ErrorKeyringLinux,
@@ -219,10 +221,12 @@ pub enum Msg {
     SettingsCancel,
     /// Takes `error`.
     SettingsSignOutFailed,
+    /// Takes `version` and `name`.
+    SettingsAbout,
 }
 
 impl Msg {
-    pub const ALL: [Self; 130] = [
+    pub const ALL: [Self; 132] = [
         Self::Close,
         Self::Quit,
         Self::SignInHeading,
@@ -237,6 +241,7 @@ impl Msg {
         Self::SignInRefused,
         Self::SignInUnreachable,
         Self::SignInFailed,
+        Self::SignInCredit,
         Self::ErrorKeyringHeading,
         Self::ErrorKeyringWindows,
         Self::ErrorKeyringLinux,
@@ -353,6 +358,7 @@ impl Msg {
         Self::SettingsSignOutCache,
         Self::SettingsCancel,
         Self::SettingsSignOutFailed,
+        Self::SettingsAbout,
     ];
 
     pub fn id(self) -> &'static str {
@@ -371,6 +377,7 @@ impl Msg {
             Self::SignInRefused => "sign-in-refused",
             Self::SignInUnreachable => "sign-in-unreachable",
             Self::SignInFailed => "sign-in-failed",
+            Self::SignInCredit => "sign-in-credit",
             Self::ErrorKeyringHeading => "error-keyring-heading",
             Self::ErrorKeyringWindows => "error-keyring-windows",
             Self::ErrorKeyringLinux => "error-keyring-linux",
@@ -487,6 +494,7 @@ impl Msg {
             Self::SettingsSignOutCache => "settings-sign-out-cache",
             Self::SettingsCancel => "settings-cancel",
             Self::SettingsSignOutFailed => "settings-sign-out-failed",
+            Self::SettingsAbout => "settings-about",
         }
     }
 
@@ -514,6 +522,8 @@ impl Msg {
         args.set("year", "2025");
         args.set("date", "Wed 17 Dec 2025");
         args.set("hotkey", "Ctrl+Alt+Space");
+        args.set("name", crate::widgets::AUTHOR_NAME);
+        args.set("version", "0.1.0");
         args
     }
 
@@ -675,6 +685,33 @@ mod tests {
             "Fix or delete /x/settings.toml, then start Bubble for Todoist again."
         );
         assert_eq!(english.text(Msg::SignInConnect), "Connect");
+    }
+
+    #[test]
+    fn the_credit_lines_name_the_author_once_in_both_languages() {
+        let name = crate::widgets::AUTHOR_NAME;
+        for locale in Locale::ALL {
+            let i18n = I18n::new(locale);
+            for msg in [Msg::SignInCredit, Msg::SettingsAbout] {
+                let text = i18n.text_with(msg, &[("name", name), ("version", "1.2.3")]);
+                assert_eq!(
+                    text.matches(name).count(),
+                    1,
+                    "{} in {}: {text}",
+                    msg.id(),
+                    locale.code()
+                );
+            }
+        }
+        assert_eq!(
+            I18n::new(Locale::French)
+                .text_with(Msg::SettingsAbout, &[("name", name), ("version", "1.2.3")]),
+            "Bubble for Todoist 1.2.3 \u{b7} Fait par Anthony Lalba"
+        );
+        assert_eq!(
+            I18n::new(Locale::English).text_with(Msg::SignInCredit, &[("name", name)]),
+            "Made by Anthony Lalba"
+        );
     }
 
     #[test]
