@@ -382,6 +382,7 @@ The project follows the team's Docker conventions where they apply, with these d
   - `package`: copies the README, the licenses and `packaging/` after the builds, so that changing them rebuilds no binary, and runs `packaging/package.sh`, which builds the packages and a `SHA256SUMS` file into `/dist`.
   - `artifacts`: `FROM scratch`, holding only `/dist`.
 - The binaries use wgpu, the renderer kept after the window spike (section 11).
+- The release profile strips the symbols from the binaries (`strip = "symbols"`): 39.5 MB instead of 51.9 MB, at the cost of the function names in panic backtraces.
 - Packages:
 
 | File                                                    | Content                                                                                                                                                                              |

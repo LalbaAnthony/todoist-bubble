@@ -9,6 +9,11 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/LalbaAnthony/todoist-bubble"
 publish = false
 
+# Release binaries without their symbol table (51.9 MB down to 39.5 MB): panic backtraces lose the
+# function names (docs/specs.md, section 7.5).
+[profile.release]
+strip = "symbols"
+
 [workspace.dependencies]
 chrono = { version = "0.4.46", default-features = false, features = ["std", "serde"] }
 chrono-tz = "0.10.4"
